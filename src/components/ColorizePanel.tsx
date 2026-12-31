@@ -57,6 +57,7 @@ interface ColorizePanelProps {
   selectedStyle: ColorizeStyleId;
   colorizeIntensity: number;
   colorizeEnabled: boolean;
+  colorizeCreativeMode?: boolean;
   hasColorizeResult: boolean;
   colorizeAlignment: AlignmentReport | null;
   colorizeModel: string;
@@ -73,6 +74,7 @@ interface ColorizePanelProps {
   onSelectStyle: (style: ColorizeStyleId) => void;
   onChangeIntensity: (value: number) => void;
   onToggleColorizeEnabled: (enabled: boolean) => void;
+  onToggleCreativeMode?: (creative: boolean) => void;
   onRequestColorize: () => void;
   onClearColorize: () => void;
 
@@ -86,6 +88,7 @@ export const ColorizePanel: React.FC<ColorizePanelProps> = ({
   selectedStyle,
   colorizeIntensity,
   colorizeEnabled,
+  colorizeCreativeMode = false,
   hasColorizeResult,
   colorizeAlignment,
   colorizeModel,
@@ -100,6 +103,7 @@ export const ColorizePanel: React.FC<ColorizePanelProps> = ({
   onSelectStyle,
   onChangeIntensity,
   onToggleColorizeEnabled,
+  onToggleCreativeMode,
   onRequestColorize,
   onClearColorize,
   onRequestEnhance,
@@ -244,22 +248,84 @@ export const ColorizePanel: React.FC<ColorizePanelProps> = ({
               />
             </div>
 
+            {onToggleCreativeMode && (
+              <div className="space-y-1.5">
+                <div className="grid grid-cols-2 p-0.5 rounded-md bg-[#E6E3DA] dark:bg-[#1A1F2A] border border-[#D8D4C9] dark:border-[#262C38]">
+                  <button
+                    type="button"
+                    onClick={() => onToggleCreativeMode(false)}
+                    className={`py-1 rounded text-[11px] font-semibold transition-colors ${
+                      !colorizeCreativeMode
+                        ? 'bg-[#FAF9F6] dark:bg-[#0E1116] text-[#1C1F26] dark:text-[#ECEFF4] shadow-xs'
+                        : 'text-[#59606E] dark:text-[#96A0B2]'
+                    }`}
+                  >
+                    Somente cor (fiel)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onToggleCreativeMode(true)}
+                    className={`py-1 rounded text-[11px] font-semibold transition-colors ${
+                      colorizeCreativeMode
+                        ? 'bg-[#B8862D] dark:bg-[#D4A14A] text-[#FAF9F6] dark:text-[#12151C] shadow-xs'
+                        : 'text-[#59606E] dark:text-[#96A0B2]'
+                    }`}
+                  >
+                    Reestilizar
+                  </button>
+                </div>
+                {colorizeCreativeMode && (
+                  <p className="text-[11px] text-amber-800 dark:text-amber-300 leading-snug">
+                    Modo criativo: mistura o estilo inteiro (pode suavizar ou alterar detalhes do traço original).
+                  </p>
+                )}
+              </div>
+            )}
+
             {colorizeAlignment && (
               <div
-                className={`p-3 rounded-md border text-[11px] leading-relaxed ${
+                className={`p-3 rounded-md border text-[11px] leading-relaxed space-y-2 ${
                   colorizeAlignment.desalinhado
                     ? 'border-amber-300 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200'
                     : 'border-[#DCD9D0] dark:border-[#232936] bg-[#F3F2EE] dark:bg-[#0E1116] text-[#59606E] dark:text-[#96A0B2]'
                 }`}
               >
                 {colorizeAlignment.desalinhado ? (
-                  <p className="flex items-start gap-1.5">
-                    <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
-                    <span>{colorizeAlignment.mensagemAviso}</span>
-                  </p>
+                  <>
+                    <p className="flex items-start gap-1.5">
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+                      <span>{colorizeAlignment.mensagemAviso}</span>
+                    </p>
+                    {colorizeAlignment.piorCelula && (colorizeAlignment.quadrantesDivergentes ?? 0) > 0 && (
+                      <div className="flex items-center gap-3 pt-1">
+                        <div className="grid grid-cols-4 gap-0.5 w-16 h-12 shrink-0" aria-label="Mapa de quadrantes 4x4">
+                          {Array.from({ length: 16 }, (_, idx) => {
+                            const r = Math.floor(idx / 4) + 1;
+                            const c = (idx % 4) + 1;
+                            const isWorst =
+                              r === colorizeAlignment.piorCelula?.linha &&
+                              c === colorizeAlignment.piorCelula?.coluna;
+                            return (
+                              <span
+                                key={idx}
+                                className={`rounded-[2px] border ${
+                                  isWorst
+                                    ? 'bg-red-500/80 border-red-700'
+                                    : 'bg-emerald-500/35 border-emerald-700/30'
+                                }`}
+                              />
+                            );
+                          })}
+                        </div>
+                        <span className="text-[10px] opacity-90">
+                          Quadrante mais divergente: <strong>L{colorizeAlignment.piorCelula.linha}·C{colorizeAlignment.piorCelula.coluna}</strong> ({Math.round(colorizeAlignment.piorCelula.correlacao * 100)}%).
+                        </span>
+                      </div>
+                    )}
+                  </>
                 ) : (
                   <p>
-                    Alinhamento verificado ({Math.round(colorizeAlignment.correlacao * 100)}% de aderência nos traços). Mesclado somente em modo cor.
+                    Alinhamento verificado ({Math.round(colorizeAlignment.correlacao * 100)}% de aderência nos traços). Mesclado {colorizeCreativeMode ? 'em modo reestilizar' : 'somente em modo cor'}.
                   </p>
                 )}
               </div>

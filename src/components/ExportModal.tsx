@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Download, X } from 'lucide-react';
+import { jsPDF } from 'jspdf';
+import { Download, FileText, X } from 'lucide-react';
 import { renderFogMaskToCanvas } from '../image/fogRenderer';
 import { drawGridOnCanvas } from '../image/gridRenderer';
 import { drawPoiLayerOnCanvas } from '../image/poiRenderer';
@@ -25,9 +26,11 @@ interface ExportModalProps {
   adjustments: ImageAdjustments;
   translationItems: TranslationItem[];
   brushStrokes: ManualBrushStroke[];
+  cleanBgBlob?: Blob | null;
   colorizeBlob: Blob | null;
   colorizeEnabled: boolean;
   colorizeIntensity: number;
+  colorizeCreativeMode?: boolean;
   enhanceBlob: Blob | null;
   enhanceAccepted: boolean;
   gridSettings: GridSettings;
@@ -58,9 +61,11 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   adjustments,
   translationItems,
   brushStrokes,
+  cleanBgBlob = null,
   colorizeBlob,
   colorizeEnabled,
   colorizeIntensity,
+  colorizeCreativeMode = false,
   enhanceBlob,
   enhanceAccepted,
   gridSettings,
@@ -69,7 +74,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   onClose,
 }) => {
   const approvedCount = translationItems.filter((i) => i.status === 'aprovado').length;
-  const hasTranslationLayer = approvedCount > 0 || brushStrokes.length > 0;
+  const hasTranslationLayer =
+    approvedCount > 0 || brushStrokes.length > 0 || Boolean(cleanBgBlob);
   const hasColorLayer = Boolean(colorizeBlob && colorizeEnabled && colorizeIntensity > 0);
   const hasEnhanceLayer = Boolean(enhanceBlob && enhanceAccepted);
   const hasGridLayer = Boolean(gridSettings.ativa && gridSettings.opacidade > 0);
@@ -175,16 +181,17 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     }
   };
 
-  const handleExport = async () => {
+  const handleExport = async (asPdf = false) => {
     setError(null);
     setDoneInfo(null);
     setIsExporting(true);
     setProgress(2);
-    setStage('Preparando exportação...');
+    setStage(asPdf ? 'Preparando PDF em escala real...' : 'Preparando exportação...');
 
     try {
       const isPlayerVersion = exportAudience === 'jogadores';
       const needsComposite =
+        asPdf ||
         vttPreset !== 'personalizado' ||
         formato === 'webp' ||
         (includeTranslation && hasTranslationLayer) ||
@@ -241,32 +248,56 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         ctx.filter = 'none';
         baseBitmap.close();
 
-        // 1. Camada de cor (modo de mesclagem 'color')
+        // 1. Camada de cor (modo 'color' fiel por padrão ou 'source-over' em modo Reestilizar)
         if (includeColorize && colorizeBlob && colorizeEnabled && colorizeIntensity > 0) {
           setProgress(62);
-          setStage('Mesclando camada de cor...');
+          setStage(colorizeCreativeMode ? 'Mesclando reestilização...' : 'Mesclando camada de cor...');
           const colorBmp = await createImageBitmap(colorizeBlob);
           ctx.save();
-          ctx.globalCompositeOperation = 'color';
+          ctx.globalCompositeOperation = colorizeCreativeMode ? 'source-over' : 'color';
           ctx.globalAlpha = Math.max(0, Math.min(1, colorizeIntensity / 100));
           ctx.drawImage(colorBmp, 0, 0, outW, outH);
           ctx.restore();
           colorBmp.close();
         }
 
-        // 2. Apagamento não destrutivo + texto real
+        // 2. Fundo limpo (LaMa) ou apagamento procedural + texto real vetorial
         if (includeTranslation && hasTranslationLayer) {
           setProgress(70);
           setStage('Aplicando tradução e limpeza...');
-          const patchCanvas = buildNonDestructivePatchCanvas(
-            composite,
-            translationItems,
-            brushStrokes,
-            scaleFactor,
-            scaleFactor,
-            true
-          );
-          ctx.drawImage(patchCanvas, 0, 0);
+          if (cleanBgBlob) {
+            const cleanBmp = await createImageBitmap(cleanBgBlob);
+            ctx.drawImage(cleanBmp, 0, 0, outW, outH);
+            cleanBmp.close();
+            if (includeColorize && colorizeBlob && colorizeEnabled && colorizeIntensity > 0) {
+              const colorBmp = await createImageBitmap(colorizeBlob);
+              ctx.save();
+              ctx.globalCompositeOperation = colorizeCreativeMode ? 'source-over' : 'color';
+              ctx.globalAlpha = Math.max(0, Math.min(1, colorizeIntensity / 100));
+              ctx.drawImage(colorBmp, 0, 0, outW, outH);
+              ctx.restore();
+              colorBmp.close();
+            }
+            const manualOnly = buildNonDestructivePatchCanvas(
+              composite,
+              translationItems,
+              brushStrokes,
+              scaleFactor,
+              scaleFactor,
+              false
+            );
+            ctx.drawImage(manualOnly, 0, 0);
+          } else {
+            const patchCanvas = buildNonDestructivePatchCanvas(
+              composite,
+              translationItems,
+              brushStrokes,
+              scaleFactor,
+              scaleFactor,
+              true
+            );
+            ctx.drawImage(patchCanvas, 0, 0);
+          }
           await drawTextLayerOnCanvas(ctx, translationItems, scaleFactor);
         }
 
@@ -305,6 +336,34 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         }
 
         setProgress(93);
+        const safeNamePdf =
+          fileName
+            .trim()
+            .replace(/[<>:"/\\|?*]+/g, '_')
+            .replace(/\.(png|jpe?g|webp|pdf)$/i, '') || 'mapa_restaurado';
+
+        if (asPdf) {
+          setStage('Montando PDF em escala física real...');
+          const widthMm = fabricStats.widthCm * 10;
+          const heightMm = fabricStats.heightCm * 10;
+          const pdf = new jsPDF({
+            orientation: widthMm >= heightMm ? 'landscape' : 'portrait',
+            unit: 'mm',
+            format: [widthMm, heightMm],
+            compress: true,
+          });
+          const dataUrl = composite.toDataURL('image/png');
+          pdf.addImage(dataUrl, 'PNG', 0, 0, widthMm, heightMm, undefined, 'FAST');
+          const outPdfName = `${safeNamePdf}_tecido_${Math.round(fabricStats.widthCm)}x${Math.round(fabricStats.heightCm)}cm_${fabricStats.dpi}dpi.pdf`;
+          pdf.save(outPdfName);
+          setProgress(100);
+          setStage('PDF em escala real concluído.');
+          setDoneInfo(
+            `PDF gerado em escala real (${Math.round(fabricStats.widthCm)}×${Math.round(fabricStats.heightCm)} cm, ${fabricStats.dpi} DPI efetivo).`
+          );
+          return;
+        }
+
         const mime =
           formato === 'png'
             ? 'image/png'
@@ -755,7 +814,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           )}
         </div>
 
-        <div className="shrink-0 px-5 py-3.5 border-t border-[#E4E1D9] dark:border-[#202633] bg-[#F3F2EE]/70 dark:bg-[#11151C] flex items-center justify-end gap-2">
+        <div className="shrink-0 px-5 py-3.5 border-t border-[#E4E1D9] dark:border-[#202633] bg-[#F3F2EE]/70 dark:bg-[#11151C] flex flex-wrap items-center justify-end gap-2">
           <button
             type="button"
             disabled={isExporting}
@@ -764,10 +823,21 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           >
             Fechar
           </button>
+          {vttPreset === 'tecido' && (
+            <button
+              type="button"
+              disabled={isExporting}
+              onClick={() => void handleExport(true)}
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-md text-xs font-semibold border border-[#B8862D]/60 dark:border-[#D4A14A]/60 text-[#8F651A] dark:text-[#E2B45E] hover:bg-[#B8862D]/10 disabled:opacity-50 transition-colors"
+            >
+              <FileText className="w-3.5 h-3.5" aria-hidden="true" />
+              PDF ({Math.round(fabricStats.widthCm)}×{Math.round(fabricStats.heightCm)} cm)
+            </button>
+          )}
           <button
             type="button"
             disabled={isExporting}
-            onClick={() => void handleExport()}
+            onClick={() => void handleExport(false)}
             className="inline-flex items-center gap-2 px-4 py-2 rounded-md text-xs font-semibold bg-[#B8862D] hover:bg-[#9F7222] dark:bg-[#D4A14A] dark:hover:bg-[#C08E39] text-[#FAF9F6] dark:text-[#12151C] disabled:opacity-50 transition-colors"
           >
             <Download className="w-3.5 h-3.5" aria-hidden="true" />

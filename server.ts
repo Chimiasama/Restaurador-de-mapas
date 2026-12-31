@@ -26,6 +26,7 @@ interface SharedMapPrompts {
   labelCategories: Record<string, { rotulo: string }>;
   stylePrompts: Record<string, string>;
   commonPreservationTail: string;
+  blankMapCreationTail: string;
 }
 
 const SHARED_PROMPTS: SharedMapPrompts = JSON.parse(
@@ -638,6 +639,83 @@ app.post('/api/gemini/melhorar', async (req: Request, res: Response) => {
       imagemBase64: img.data,
       mimeType: img.mime_type || 'image/png',
       modeloUsado: model,
+      aspectRatioUsado: aspectRatio,
+      imageSizeUsado: modelSupportsImageSize(model) ? requestedSize : '1K',
+    });
+  } catch (err) {
+    const info = getUpstreamErrorInfo(err);
+    res.status(info.status).json({ error: info.message });
+  }
+});
+
+interface CreateMapRequestBody {
+  descricao?: string;
+  tipoMapa?: string;
+  estilo?: string;
+  aspectRatio?: string;
+  imageSize?: string;
+  modelo?: string;
+}
+
+// 5. Criar mapa novo MUDO (sem nenhum texto/letra/número) usando Nano Banana / Gemini Image
+app.post('/api/gemini/criar-mapa', async (req: Request, res: Response) => {
+  try {
+    const body = req.body as CreateMapRequestBody;
+    const descricao = typeof body?.descricao === 'string' ? body.descricao.trim() : '';
+    if (!descricao) {
+      res.status(400).json({ error: 'Descreva o mapa que você deseja criar.' });
+      return;
+    }
+
+    const styleKey =
+      body.estilo && body.estilo in SHARED_PROMPTS.stylePrompts
+        ? body.estilo
+        : 'pergaminho';
+    const { id: tipoMapa, rules } = getMapTypeRules(body.tipoMapa);
+    const model = body.modelo?.trim() || DEFAULT_IMAGE_MODEL;
+    const allowedAr = new Set(SUPPORTED_ASPECT_RATIOS.map((a) => a.label));
+    const aspectRatio =
+      body.aspectRatio && allowedAr.has(body.aspectRatio) ? body.aspectRatio : '16:9';
+    const requestedSize =
+      body.imageSize && VALID_IMAGE_SIZES.has(body.imageSize) ? body.imageSize : '2K';
+
+    const responseFormat: Record<string, unknown> = {
+      type: 'image',
+      aspect_ratio: aspectRatio,
+    };
+    if (modelSupportsImageSize(model)) {
+      responseFormat.image_size = requestedSize;
+    }
+
+    const prompt =
+      `Create a top-down tabletop RPG map of type: ${rules.rotulo} (${rules.descricao}). ` +
+      `Style guidance: ${SHARED_PROMPTS.stylePrompts[styleKey].replace(/^Colorize strictly/i, 'Illustrate strictly')} ` +
+      `Map contents requested by user: ${descricao} ` +
+      SHARED_PROMPTS.blankMapCreationTail;
+
+    const ai = getGeminiClient();
+    const interaction = await withRetry(() =>
+      ai.interactions.create({
+        model,
+        input: [{ type: 'text', text: prompt }],
+        response_format: responseFormat,
+        store: false,
+      })
+    );
+
+    const img = interaction.output_image;
+    if (!img?.data) {
+      res.status(502).json({
+        error: 'O modelo não retornou nenhuma imagem ao criar o mapa. Tente novamente.',
+      });
+      return;
+    }
+
+    res.json({
+      imagemBase64: img.data,
+      mimeType: img.mime_type || 'image/png',
+      modeloUsado: model,
+      tipoMapa,
       aspectRatioUsado: aspectRatio,
       imageSizeUsado: modelSupportsImageSize(model) ? requestedSize : '1K',
     });

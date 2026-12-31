@@ -1,5 +1,5 @@
 import React from 'react';
-import { Download, Upload } from 'lucide-react';
+import { Download, Sparkles, Upload } from 'lucide-react';
 import type { AppView } from '../types/app';
 
 interface HeaderProps {
@@ -9,6 +9,7 @@ interface HeaderProps {
   projectsCount: number;
   onTriggerImport: () => void;
   onOpenExport: () => void;
+  onOpenCreateMap?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -18,6 +19,7 @@ export const Header: React.FC<HeaderProps> = ({
   projectsCount,
   onTriggerImport,
   onOpenExport,
+  onOpenCreateMap,
 }) => {
   const navItems: Array<{ id: AppView; label: string }> = [
     { id: 'editor', label: 'Editor' },
@@ -86,8 +88,19 @@ export const Header: React.FC<HeaderProps> = ({
         })}
       </nav>
 
-      {/* Zona 3: Uma ação principal */}
-      <div className="flex items-center shrink-0">
+      {/* Zona 3: Ação principal */}
+      <div className="flex items-center gap-2 shrink-0">
+        {onOpenCreateMap && (
+          <button
+            type="button"
+            onClick={onOpenCreateMap}
+            title="Criar mapa mudo (sem texto) com IA"
+            className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-md text-xs font-semibold border border-[#D4D0C5] dark:border-[#2C3444] text-[#1C1F26] dark:text-[#ECEFF4] hover:bg-[#ECEAE3] dark:hover:bg-[#1D2330] transition-colors whitespace-nowrap shrink-0"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-[#B8862D] dark:text-[#D4A14A]" aria-hidden="true" />
+            Criar
+          </button>
+        )}
         {hasDocument && activeView === 'editor' ? (
           <button
             type="button"

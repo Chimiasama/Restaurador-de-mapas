@@ -29,6 +29,7 @@ import {
 import { buildNonDestructivePatchCanvas } from '../image/textEraser';
 import {
   buildSvgCurvePath,
+  buildSvgMultiPointCurvePath,
   computeFittedFontSize,
   getFontCssFamily,
   getRenderedTextString,
@@ -63,10 +64,12 @@ interface MapViewportProps {
   projectsCount: number;
   forceCompareToken: number;
 
-  // Colorização (modo mesclagem 'color' sobre original) e melhoria opcional
+  // Colorização (modo mesclagem 'color' sobre original ou criativo) e melhoria opcional
   colorizeUrl: string | null;
   colorizeEnabled: boolean;
   colorizeIntensity: number;
+  colorizeCreativeMode?: boolean;
+  cleanBgUrl?: string | null;
   enhanceUrl: string | null;
   enhanceActive: boolean;
 
@@ -144,6 +147,8 @@ export const MapViewport: React.FC<MapViewportProps> = ({
   colorizeUrl,
   colorizeEnabled,
   colorizeIntensity,
+  colorizeCreativeMode = false,
+  cleanBgUrl = null,
   enhanceUrl,
   enhanceActive,
   translationItems,
@@ -222,6 +227,11 @@ export const MapViewport: React.FC<MapViewportProps> = ({
     id: string;
     cx: number;
     cy: number;
+  } | null>(null);
+  const dragCurvePtRef = useRef<{
+    id: string;
+    pointIndex: number;
+    points: Array<{ x: number; y: number }>;
   } | null>(null);
 
   const brushStrokeRef = useRef<{
@@ -455,6 +465,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
 
     const hasAutoTargets =
       showEraseLayer &&
+      !cleanBgUrl &&
       translationItems.some((i) => i.status === 'aprovado' && i.apagarOriginal);
     if (!hasAutoTargets && combinedStrokes.length === 0) return;
 
@@ -467,7 +478,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
         combinedStrokes,
         scaleX,
         scaleY,
-        showEraseLayer
+        showEraseLayer && !cleanBgUrl
       );
       ctx.clearRect(0, 0, patchEl.width, patchEl.height);
       ctx.drawImage(generated, 0, 0);
@@ -480,6 +491,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
     translationItems,
     combinedStrokes,
     showEraseLayer,
+    cleanBgUrl,
     liveBrushStroke,
   ]);
 
@@ -855,6 +867,19 @@ export const MapViewport: React.FC<MapViewportProps> = ({
       return;
     }
 
+    if (dragCurvePtRef.current) {
+      const pt = clientToImagePoint(e.clientX, e.clientY);
+      if (!pt) return;
+      const nextPts = dragCurvePtRef.current.points.map((p, idx) =>
+        idx === dragCurvePtRef.current?.pointIndex
+          ? { x: Math.round(pt.x), y: Math.round(pt.y) }
+          : p
+      );
+      dragCurvePtRef.current = { ...dragCurvePtRef.current, points: nextPts };
+      onUpdateTextItem(dragCurvePtRef.current.id, { curvaPontos: nextPts });
+      return;
+    }
+
     if (rotateBoxRef.current) {
       const pt = clientToImagePoint(e.clientX, e.clientY);
       if (!pt) return;
@@ -962,6 +987,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
     const hadTransientDrag = Boolean(
       dragBoxRef.current ||
         rotateBoxRef.current ||
+        dragCurvePtRef.current ||
         gridDragRef.current ||
         poiDragRef.current ||
         printMoveRef.current ||
@@ -973,6 +999,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
     isSplittingRef.current = false;
     dragBoxRef.current = null;
     rotateBoxRef.current = null;
+    dragCurvePtRef.current = null;
     gridDragRef.current = null;
     poiDragRef.current = null;
     printMoveRef.current = null;
@@ -1116,7 +1143,17 @@ export const MapViewport: React.FC<MapViewportProps> = ({
               />
             )}
 
-            {/* Camada de colorização (somente cor, modo de mesclagem 'color') */}
+            {/* Camada de fundo limpo LaMa (quando gerada e limpeza visível) */}
+            {cleanBgUrl && showEraseLayer && (
+              <img
+                src={cleanBgUrl}
+                alt=""
+                referrerPolicy="no-referrer"
+                className="block w-full h-full absolute inset-0 pointer-events-none"
+              />
+            )}
+
+            {/* Camada de colorização (modo fiel 'color' ou reestilização criativa 'normal') */}
             {colorizeUrl && colorizeEnabled && colorizeIntensity > 0 && (
               <img
                 src={colorizeUrl}
@@ -1124,20 +1161,20 @@ export const MapViewport: React.FC<MapViewportProps> = ({
                 referrerPolicy="no-referrer"
                 className="block w-full h-full absolute inset-0 pointer-events-none"
                 style={{
-                  mixBlendMode: 'color',
+                  mixBlendMode: colorizeCreativeMode ? 'normal' : 'color',
                   opacity: Math.max(0, Math.min(1, colorizeIntensity / 100)),
                 }}
               />
             )}
 
-            {/* Camada não destrutiva de apagamento (textos aprovados + pincel manual) */}
+            {/* Camada não destrutiva de apagamento (textos aprovados ou só traços manuais se LaMa ativo) */}
             <canvas
               ref={patchCanvasRef}
               className="block w-full h-full absolute inset-0 pointer-events-none"
               style={{ imageRendering: zoom >= 2 ? 'pixelated' : 'auto' }}
             />
 
-            {/* Camada vetorial real de texto traduzido (SVG com contorno e curvatura) */}
+            {/* Camada vetorial real de texto traduzido (SVG com contorno, arco simples e curva livre multi-ponto) */}
             {showTranslatedText && translationItems.some((i) => i.status === 'aprovado') && (
               <svg
                 viewBox={`0 0 ${doc.largura} ${doc.altura}`}
@@ -1145,9 +1182,12 @@ export const MapViewport: React.FC<MapViewportProps> = ({
               >
                 <defs>
                   {translationItems.map((item) => {
-                    if (item.status !== 'aprovado' || Math.abs(item.curvatura) < 2) {
-                      return null;
+                    if (item.status !== 'aprovado') return null;
+                    if (item.curvaPontos && item.curvaPontos.length >= 2) {
+                      const d = buildSvgMultiPointCurvePath(item.curvaPontos);
+                      return <path key={`mp-${item.id}`} id={`mcurve-${item.id}`} d={d} fill="none" />;
                     }
+                    if (Math.abs(item.curvatura) < 2) return null;
                     const pathD = buildSvgCurvePath(0, 0, item.largura, item.curvatura);
                     return <path key={`p-${item.id}`} id={`curve-${item.id}`} d={pathD} fill="none" />;
                   })}
@@ -1159,14 +1199,37 @@ export const MapViewport: React.FC<MapViewportProps> = ({
                   if (!text) return null;
 
                   const fontSize = computeFittedFontSize(item);
-                  const cx = item.x + item.largura / 2;
-                  const cy = item.y + item.altura / 2;
                   const strokeWidth = (item.contornoEspessura / 100) * fontSize * 2;
                   const family = getFontCssFamily(item.fonte);
                   const weight = item.negrito ? 700 : 500;
+
+                  if (item.curvaPontos && item.curvaPontos.length >= 2) {
+                    return (
+                      <text
+                        key={item.id}
+                        fill={item.cor}
+                        stroke={strokeWidth > 0.2 ? item.contornoCor : 'none'}
+                        strokeWidth={strokeWidth}
+                        strokeLinejoin="round"
+                        paintOrder="stroke fill"
+                        fontFamily={family}
+                        fontWeight={weight}
+                        fontSize={fontSize}
+                        letterSpacing={`${item.espacamento}em`}
+                        textAnchor="middle"
+                        dominantBaseline="central"
+                      >
+                        <textPath href={`#mcurve-${item.id}`} startOffset="50%">
+                          {text.replace(/\n+/g, ' ')}
+                        </textPath>
+                      </text>
+                    );
+                  }
+
+                  const cx = item.x + item.largura / 2;
+                  const cy = item.y + item.altura / 2;
                   const lines = text.split('\n');
                   const lineHeight = fontSize * 1.15;
-
                   const isCurved = Math.abs(item.curvatura) >= 2 && lines.length === 1;
 
                   return (
@@ -1605,6 +1668,53 @@ export const MapViewport: React.FC<MapViewportProps> = ({
                     </div>
                   );
                 })}
+
+                {/* Alças arrastáveis para curva livre multi-ponto do item selecionado */}
+                {(() => {
+                  const sel = translationItems.find((i) => i.id === selectedTextId);
+                  if (!sel || !sel.curvaPontos || sel.curvaPontos.length < 2) return null;
+                  const pathD = buildSvgMultiPointCurvePath(sel.curvaPontos);
+                  return (
+                    <>
+                      <svg
+                        viewBox={`0 0 ${doc.largura} ${doc.altura}`}
+                        className="absolute inset-0 w-full h-full pointer-events-none overflow-visible"
+                      >
+                        <path
+                          d={pathD}
+                          fill="none"
+                          stroke="#D4A14A"
+                          strokeWidth={Math.max(1.5, 2 / zoom)}
+                          strokeDasharray={`${6 / zoom} ${4 / zoom}`}
+                        />
+                      </svg>
+                      {sel.curvaPontos.map((pt, idx) => (
+                        <button
+                          key={`cpt-${idx}`}
+                          type="button"
+                          aria-label={`Mover ponto ${idx + 1} da curva`}
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            e.currentTarget.setPointerCapture(e.pointerId);
+                            onBeginTransient?.();
+                            dragCurvePtRef.current = {
+                              id: sel.id,
+                              pointIndex: idx,
+                              points: sel.curvaPontos ?? [],
+                            };
+                          }}
+                          className="absolute rounded-full bg-[#D4A14A] border-2 border-[#0E1116] shadow pointer-events-auto cursor-grab -translate-x-1/2 -translate-y-1/2"
+                          style={{
+                            left: `${pt.x}px`,
+                            top: `${pt.y}px`,
+                            width: `${14 / zoom}px`,
+                            height: `${14 / zoom}px`,
+                          }}
+                        />
+                      ))}
+                    </>
+                  );
+                })()}
               </div>
             )}
 

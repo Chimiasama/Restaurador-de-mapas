@@ -1,4 +1,5 @@
 import { base64ToBlob } from '../image/alignmentCheck';
+import { buildMergedCropRegions } from '../image/cropRegions';
 import {
   deduplicateDetections,
   mapTileDetectionsToGlobal,
@@ -122,43 +123,120 @@ export class LocalProvider implements AIProvider {
     const api = this.getApi();
     const cfg = this.options.getConfig();
 
+    if (entrada.regioes.length === 0) {
+      return entrada.imagem;
+    }
+
     const bmp = await createImageBitmap(entrada.imagem);
     try {
       const w = bmp.width;
       const h = bmp.height;
 
-      const imgCanvas = document.createElement('canvas');
-      imgCanvas.width = w;
-      imgCanvas.height = h;
-      const imgCtx = imgCanvas.getContext('2d');
-      if (!imgCtx) throw new Error('Falha ao preparar imagem para LaMa.');
-      imgCtx.drawImage(bmp, 0, 0);
+      // Agrupa caixas próximas em recortes com contexto para economizar VRAM/RAM em mapas 4K/8K
+      const crops = buildMergedCropRegions(entrada.regioes, w, h, {
+        minMargin: 48,
+        marginRatio: 0.45,
+        maxCropSide: Math.min(1536, Math.max(768, cfg.tileSize || 1024)),
+      });
 
-      // Gera máscara binária branca onde há textos a apagar
-      const maskCanvas = document.createElement('canvas');
-      maskCanvas.width = w;
-      maskCanvas.height = h;
-      const maskCtx = maskCanvas.getContext('2d');
-      if (!maskCtx) throw new Error('Falha ao criar máscara para LaMa.');
-      maskCtx.fillStyle = '#000000';
-      maskCtx.fillRect(0, 0, w, h);
-      maskCtx.fillStyle = '#FFFFFF';
-      for (const r of entrada.regioes) {
-        maskCtx.save();
-        maskCtx.translate(r.x + r.largura / 2, r.y + r.altura / 2);
-        maskCtx.rotate((r.angulo * Math.PI) / 180);
-        const pad = Math.max(4, Math.min(r.largura, r.altura) * 0.1);
-        maskCtx.fillRect(-r.largura / 2 - pad, -r.altura / 2 - pad, r.largura + pad * 2, r.altura + pad * 2);
-        maskCtx.restore();
+      const outCanvas = document.createElement('canvas');
+      outCanvas.width = w;
+      outCanvas.height = h;
+      const outCtx = outCanvas.getContext('2d');
+      if (!outCtx) throw new Error('Falha ao preparar canvas de saída para LaMa.');
+      outCtx.drawImage(bmp, 0, 0);
+
+      for (let i = 0; i < crops.length; i++) {
+        const crop = crops[i];
+        entrada.onProgress?.(
+          Math.round((i / crops.length) * 90) + 5,
+          crops.length === 1
+            ? 'Executando LaMa local para apagar textos...'
+            : `LaMa limpando região ${i + 1} de ${crops.length}...`
+        );
+
+        const imgCanvas = document.createElement('canvas');
+        imgCanvas.width = crop.w;
+        imgCanvas.height = crop.h;
+        const imgCtx = imgCanvas.getContext('2d');
+        if (!imgCtx) throw new Error('Falha ao preparar recorte para LaMa.');
+        imgCtx.drawImage(bmp, crop.x, crop.y, crop.w, crop.h, 0, 0, crop.w, crop.h);
+
+        // Máscara binária branca apenas nas caixas pertencentes a este recorte
+        const maskCanvas = document.createElement('canvas');
+        maskCanvas.width = crop.w;
+        maskCanvas.height = crop.h;
+        const maskCtx = maskCanvas.getContext('2d');
+        if (!maskCtx) throw new Error('Falha ao criar máscara para LaMa.');
+        maskCtx.fillStyle = '#000000';
+        maskCtx.fillRect(0, 0, crop.w, crop.h);
+        maskCtx.fillStyle = '#FFFFFF';
+        for (const rIdx of crop.indices) {
+          const r = entrada.regioes[rIdx];
+          if (!r) continue;
+          maskCtx.save();
+          maskCtx.translate(r.x - crop.x + r.largura / 2, r.y - crop.y + r.altura / 2);
+          maskCtx.rotate((r.angulo * Math.PI) / 180);
+          const pad = Math.max(4, Math.min(r.largura, r.altura) * 0.12);
+          maskCtx.fillRect(
+            -r.largura / 2 - pad,
+            -r.altura / 2 - pad,
+            r.largura + pad * 2,
+            r.altura + pad * 2
+          );
+          maskCtx.restore();
+        }
+
+        const imgB64 = imgCanvas.toDataURL('image/png').replace(/^data:image\/png;base64,/, '');
+        const maskB64 = maskCanvas.toDataURL('image/png').replace(/^data:image\/png;base64,/, '');
+
+        const res = await api.pythonLocal.apagarLaMa(cfg.pythonUrl, imgB64, maskB64);
+        const patchedBlob = base64ToBlob(res.imagemBase64, res.mimeType || 'image/png');
+        const patchedBmp = await createImageBitmap(patchedBlob);
+
+        try {
+          // Compõe SOMENTE os pixels dentro da máscara suave — pixels fora da caixa ficam 100% intactos!
+          const maskedPatch = document.createElement('canvas');
+          maskedPatch.width = crop.w;
+          maskedPatch.height = crop.h;
+          const mpCtx = maskedPatch.getContext('2d');
+          if (!mpCtx) throw new Error('Falha ao compor recorte limpo.');
+
+          // Desenha máscara com leve blur como alpha via pixel buffer
+          const maskData = maskCtx.getImageData(0, 0, crop.w, crop.h);
+          const alphaMask = document.createElement('canvas');
+          alphaMask.width = crop.w;
+          alphaMask.height = crop.h;
+          const amCtx = alphaMask.getContext('2d');
+          if (amCtx) {
+            for (let p = 0; p < maskData.data.length; p += 4) {
+              const v = maskData.data[p];
+              maskData.data[p] = 255;
+              maskData.data[p + 1] = 255;
+              maskData.data[p + 2] = 255;
+              maskData.data[p + 3] = v;
+            }
+            amCtx.putImageData(maskData, 0, 0);
+            mpCtx.drawImage(alphaMask, 0, 0);
+            mpCtx.globalCompositeOperation = 'source-in';
+            mpCtx.drawImage(patchedBmp, 0, 0, crop.w, crop.h);
+            mpCtx.globalCompositeOperation = 'source-over';
+            outCtx.drawImage(maskedPatch, crop.x, crop.y);
+          } else {
+            outCtx.drawImage(patchedBmp, crop.x, crop.y, crop.w, crop.h);
+          }
+        } finally {
+          patchedBmp.close();
+        }
       }
 
-      const imgB64 = imgCanvas.toDataURL('image/png').replace(/^data:image\/png;base64,/, '');
-      const maskB64 = maskCanvas.toDataURL('image/png').replace(/^data:image\/png;base64,/, '');
-
-      entrada.onProgress?.(40, 'Executando LaMa local para apagar textos...');
-      const res = await api.pythonLocal.apagarLaMa(cfg.pythonUrl, imgB64, maskB64);
-      entrada.onProgress?.(100, 'Apagamento local concluído.');
-      return base64ToBlob(res.imagemBase64, res.mimeType || 'image/png');
+      entrada.onProgress?.(100, `Limpeza LaMa concluída (${crops.length} região/ões).`);
+      return await new Promise<Blob>((resolve, reject) => {
+        outCanvas.toBlob(
+          (b) => (b ? resolve(b) : reject(new Error('Falha ao exportar mapa limpo pelo LaMa.'))),
+          'image/png'
+        );
+      });
     } finally {
       bmp.close();
     }

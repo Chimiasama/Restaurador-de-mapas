@@ -106,6 +106,8 @@ export interface TranslationItem {
   cor: string;
   /** Curvatura do arco (-100 arco para baixo, 0 reto, +100 arco para cima) */
   curvatura: number;
+  /** Pontos de controle absolutos (mapa) para curvas multi-ponto (ex.: rios sinuosos) */
+  curvaPontos?: Array<{ x: number; y: number }>;
   fonte: FantasyFontId;
   ajusteAutomatico: boolean;
   escalaManual: number; // multiplicador 0.4..2.5 quando auto-fit desativado ou ajuste fino
@@ -140,6 +142,7 @@ export interface SavedTranslationState {
   exibirLimpezaFundo: boolean;
   tipoMapa?: MapTypeId;
   glossarioProjeto?: GlossaryEntry[];
+  fundoLimpoBlob?: Blob | null;
 }
 
 export type GridType = 'quadrado' | 'hex-plano' | 'hex-pontudo';
@@ -321,6 +324,7 @@ export interface SavedColorizeState {
   estilo: ColorizeStyleId;
   intensidade: number;
   ativa: boolean;
+  modoCriativo?: boolean;
   alinhamento: SavedAlignmentSummary | null;
 }
 

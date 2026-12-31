@@ -56,6 +56,8 @@ import {
   isDesktop,
   type LocalAiConfig,
 } from './platform/detectPlatform';
+import { CreateMapModal } from './components/CreateMapModal';
+import { getCategoryStylePatch } from './config/mapPrompts';
 import { alignAndCheckImage, type AlignmentReport } from './image/alignmentCheck';
 import {
   DEFAULT_ADJUSTMENTS,
@@ -212,11 +214,21 @@ export default function App() {
   const [colorizeStyle, setColorizeStyle] = useState<ColorizeStyleId>('pergaminho');
   const [colorizeIntensity, setColorizeIntensity] = useState(85);
   const [colorizeEnabled, setColorizeEnabled] = useState(true);
+  const [colorizeCreativeMode, setColorizeCreativeMode] = useState(false);
   const [colorizeBlob, setColorizeBlob] = useState<Blob | null>(null);
   const [colorizeUrl, setColorizeUrl] = useState<string | null>(null);
   const [colorizeAlignment, setColorizeAlignment] = useState<AlignmentReport | null>(null);
   const [colorizeDirty, setColorizeDirty] = useState(false);
   const [isColorizing, setIsColorizing] = useState(false);
+
+  // Camada opcional de fundo limpo via LaMa local (preserva traços complexos)
+  const [cleanBgBlob, setCleanBgBlob] = useState<Blob | null>(null);
+  const [cleanBgUrl, setCleanBgUrl] = useState<string | null>(null);
+  const [isRunningLaMa, setIsRunningLaMa] = useState(false);
+
+  // Criador de mapas mudos (sem texto)
+  const [createMapOpen, setCreateMapOpen] = useState(false);
+  const [isCreatingMap, setIsCreatingMap] = useState(false);
 
   const [enhanceBlob, setEnhanceBlob] = useState<Blob | null>(null);
   const [enhanceUrl, setEnhanceUrl] = useState<string | null>(null);
@@ -668,8 +680,14 @@ export default function App() {
       setBrushStrokes(savedTr?.pinceis ?? []);
       setShowTranslatedText(savedTr?.exibirTextoTraduzido ?? true);
       setShowEraseLayer(savedTr?.exibirLimpezaFundo ?? true);
+      setColorizeCreativeMode(Boolean(doc.colorizacaoSalva?.modoCriativo));
       setMapType(savedTr?.tipoMapa ?? settings.defaultMapType);
       setProjectGlossary(savedTr?.glossarioProjeto ?? []);
+      setCleanBgBlob(savedTr?.fundoLimpoBlob ?? null);
+      setCleanBgUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return savedTr?.fundoLimpoBlob ? URL.createObjectURL(savedTr.fundoLimpoBlob) : null;
+      });
       setSelectedTextId(null);
       setBrushMode('off');
       setTranslationDirty(false);
@@ -816,6 +834,7 @@ export default function App() {
         exibirLimpezaFundo: showEraseLayer,
         tipoMapa: mapType,
         glossarioProjeto: projectGlossary.length > 0 ? projectGlossary : undefined,
+        fundoLimpoBlob: cleanBgBlob ?? undefined,
       };
 
       const nevoa = cloneFogSettings(fogSettings);
@@ -826,6 +845,7 @@ export default function App() {
             estilo: colorizeStyle,
             intensidade: colorizeIntensity,
             ativa: colorizeEnabled,
+            modoCriativo: colorizeCreativeMode,
             alinhamento: colorizeAlignment,
           }
         : undefined;
@@ -1289,6 +1309,166 @@ export default function App() {
     );
     setTranslationDirty(true);
   }, [pushUndoSnapshot]);
+
+  // Aplica presets de fonte/espaçamento/cor por categoria cartográfica em todos os rótulos
+  const handleApplyAllCategoryStyles = useCallback(() => {
+    if (translationItems.length === 0) return;
+    pushUndoSnapshot();
+    setTranslationItems((prev) =>
+      prev.map((item) =>
+        item.categoria ? { ...item, ...getCategoryStylePatch(item.categoria) } : item
+      )
+    );
+    setTranslationDirty(true);
+    setBannerNotice('Estilos cartográficos aplicados conforme a categoria de cada rótulo.');
+  }, [pushUndoSnapshot, translationItems.length]);
+
+  // Executa LaMa local por recortes com margem inteligente sobre os textos aprovados
+  const handleRunLaMa = useCallback(async () => {
+    if (!activeDoc || !localProvider) return;
+    const targets = translationItems.filter(
+      (i) => i.status === 'aprovado' && i.apagarOriginal
+    );
+    if (targets.length === 0) {
+      setBannerNotice('Aprove pelo menos um rótulo com "Apagar antigo" marcado antes de rodar o LaMa.');
+      return;
+    }
+
+    setBannerError(null);
+    setBannerNotice(null);
+    setIsRunningLaMa(true);
+    setTaskState({
+      ativa: true,
+      rotulo: 'Preparando recortes para limpeza com LaMa local...',
+      progresso: 5,
+    });
+
+    try {
+      const baseBlob =
+        enhanceAccepted && enhanceBlob ? enhanceBlob : activeDoc.imagemOriginal;
+      const baseBmp = await createImageBitmap(baseBlob);
+      const scaleX = baseBmp.width / activeDoc.largura;
+      const scaleY = baseBmp.height / activeDoc.altura;
+      const bw = baseBmp.width;
+      const bh = baseBmp.height;
+      baseBmp.close();
+
+      const cleaned = await localProvider.apagarTexto({
+        imagem: baseBlob,
+        largura: bw,
+        altura: bh,
+        regioes: targets.map((t) => ({
+          id: t.id,
+          textoOriginal: t.textoOriginal,
+          categoria: t.categoria,
+          x: t.x * scaleX,
+          y: t.y * scaleY,
+          largura: t.largura * scaleX,
+          altura: t.altura * scaleY,
+          angulo: t.angulo,
+          tamanho: t.tamanho * scaleY,
+          cor: t.cor,
+          curvatura: t.curvatura,
+          maiusculas: t.maiusculas,
+        })),
+        onProgress: (progresso, rotulo) =>
+          setTaskState({ ativa: true, rotulo, progresso }),
+      });
+
+      setCleanBgBlob(cleaned);
+      setCleanBgUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return URL.createObjectURL(cleaned);
+      });
+      setShowEraseLayer(true);
+      setTranslationDirty(true);
+      setBannerNotice(
+        `Fundo limpo via LaMa aplicado em ${targets.length} rótulo(s) sem alterar pixels fora das caixas.`
+      );
+    } catch (err) {
+      setBannerError(
+        err instanceof Error
+          ? err.message
+          : 'Erro ao executar limpeza com LaMa local. Verifique se o serviço Python está em execução.'
+      );
+    } finally {
+      setIsRunningLaMa(false);
+      setTaskState({ ativa: false, rotulo: '', progresso: 0 });
+    }
+  }, [activeDoc, enhanceAccepted, enhanceBlob, localProvider, translationItems]);
+
+  // Cria novo mapa mudo (sem texto) via Gemini / Nano Banana e abre direto no editor
+  const handleCreateMap = useCallback(
+    async (opts: {
+      nome: string;
+      descricao: string;
+      tipoMapa: MapTypeId;
+      estilo: ColorizeStyleId;
+      aspectRatio: string;
+      imageSize: '1K' | '2K' | '4K';
+    }) => {
+      setBannerError(null);
+      setBannerNotice(null);
+      setIsCreatingMap(true);
+      setTaskState({
+        ativa: true,
+        rotulo: `Gerando mapa mudo (${opts.aspectRatio} · ${opts.imageSize})...`,
+        progresso: 30,
+      });
+
+      try {
+        const blob = await geminiProvider.criarMapa({
+          descricao: opts.descricao,
+          tipoMapa: opts.tipoMapa,
+          estilo: opts.estilo,
+          aspectRatio: opts.aspectRatio,
+          imageSize: opts.imageSize,
+        });
+        const decoded = await decodeBlobToActiveDocument({
+          blob,
+          nome: opts.nome,
+        });
+        setMapType(opts.tipoMapa);
+        setTranslationItems([]);
+        setBrushStrokes([]);
+        setProjectGlossary([]);
+        setCleanBgBlob(null);
+        setCleanBgUrl((prev) => {
+          if (prev) URL.revokeObjectURL(prev);
+          return null;
+        });
+        setColorizeBlob(null);
+        setColorizeUrl((prev) => {
+          if (prev) URL.revokeObjectURL(prev);
+          return null;
+        });
+        setEnhanceBlob(null);
+        setEnhanceUrl((prev) => {
+          if (prev) URL.revokeObjectURL(prev);
+          return null;
+        });
+        setCreateMapOpen(false);
+        setActiveDoc(decoded.doc);
+        setActiveView('editor');
+        setEditorMode('traducao');
+        setBannerNotice(
+          decoded.aviso
+            ? decoded.aviso
+            : 'Mapa mudo gerado! Agora use "Adicionar manual" para inserir os nomes em português com fontes reais.'
+        );
+      } catch (err) {
+        setBannerError(
+          err instanceof Error
+            ? err.message
+            : 'Erro ao criar mapa mudo com o provedor Gemini.'
+        );
+      } finally {
+        setIsCreatingMap(false);
+        setTaskState({ ativa: false, rotulo: '', progresso: 0 });
+      }
+    },
+    [geminiProvider]
+  );
 
   // Colorir (Local via ComfyUI ou Gemini após confirmação explícita de custo)
   const executeColorize = useCallback(
@@ -1923,6 +2103,7 @@ export default function App() {
         projectsCount={projects.length}
         onTriggerImport={() => fileInputRef.current?.click()}
         onOpenExport={() => setExportOpen(true)}
+        onOpenCreateMap={() => setCreateMapOpen(true)}
       />
 
       {bannerError && (
@@ -2010,6 +2191,8 @@ export default function App() {
             colorizeUrl={colorizeUrl}
             colorizeEnabled={colorizeEnabled}
             colorizeIntensity={colorizeIntensity}
+            colorizeCreativeMode={colorizeCreativeMode}
+            cleanBgUrl={cleanBgUrl}
             enhanceUrl={enhanceUrl}
             enhanceActive={enhanceAccepted}
             translationItems={translationItems}
@@ -2228,6 +2411,19 @@ export default function App() {
                   }}
                   isDetecting={isDetecting}
                   isTranslating={isTranslating}
+                  isRunningLaMa={isRunningLaMa}
+                  hasCleanBg={cleanBgBlob !== null}
+                  lamaAvailable={isDesktop && localProvider !== null}
+                  onRunLaMa={() => void handleRunLaMa()}
+                  onClearCleanBg={() => {
+                    setCleanBgBlob(null);
+                    setCleanBgUrl((prev) => {
+                      if (prev) URL.revokeObjectURL(prev);
+                      return null;
+                    });
+                    setTranslationDirty(true);
+                  }}
+                  onApplyAllCategoryStyles={handleApplyAllCategoryStyles}
                   showTranslatedText={showTranslatedText}
                   showEraseLayer={showEraseLayer}
                   brushMode={brushMode}
@@ -2270,10 +2466,11 @@ export default function App() {
                   selectedStyle={colorizeStyle}
                   colorizeIntensity={colorizeIntensity}
                   colorizeEnabled={colorizeEnabled}
+                  colorizeCreativeMode={colorizeCreativeMode}
                   hasColorizeResult={colorizeUrl !== null}
                   colorizeAlignment={colorizeAlignment}
                   colorizeModel={
-                    settings.geminiModels.colorir || 'gemini-3.1-flash-lite-image'
+                    settings.geminiModels.colorir || 'gemini-nano-banana-3'
                   }
                   isColorizing={isColorizing}
                   colorizeIsLocal={
@@ -2283,7 +2480,7 @@ export default function App() {
                   enhanceAccepted={enhanceAccepted}
                   enhanceAlignment={enhanceAlignment}
                   enhanceModel={
-                    settings.geminiModels.ampliar || 'gemini-3.1-flash-lite-image'
+                    settings.geminiModels.ampliar || 'gemini-nano-banana-3'
                   }
                   isEnhancing={isEnhancing}
                   enhanceIsLocal={
@@ -2296,6 +2493,10 @@ export default function App() {
                   }}
                   onToggleColorizeEnabled={(enabled) => {
                     setColorizeEnabled(enabled);
+                    if (colorizeBlob) setColorizeDirty(true);
+                  }}
+                  onToggleCreativeMode={(creative) => {
+                    setColorizeCreativeMode(creative);
                     if (colorizeBlob) setColorizeDirty(true);
                   }}
                   onRequestColorize={() => {
@@ -2626,15 +2827,28 @@ export default function App() {
           adjustments={adjustments}
           translationItems={translationItems}
           brushStrokes={brushStrokes}
+          cleanBgBlob={cleanBgBlob}
           colorizeBlob={colorizeBlob}
           colorizeEnabled={colorizeEnabled}
           colorizeIntensity={colorizeIntensity}
+          colorizeCreativeMode={colorizeCreativeMode}
           enhanceBlob={enhanceBlob}
           enhanceAccepted={enhanceAccepted}
           gridSettings={gridSettings}
           poiState={poiState}
           fogSettings={fogSettings}
           onClose={() => setExportOpen(false)}
+        />
+      )}
+
+      {createMapOpen && (
+        <CreateMapModal
+          defaultMapType={settings.defaultMapType}
+          defaultImageSize={settings.geminiImageSize}
+          imageModel={settings.geminiModels.colorir || 'gemini-nano-banana-3'}
+          isCreating={isCreatingMap}
+          onClose={() => setCreateMapOpen(false)}
+          onCreate={(opts) => void handleCreateMap(opts)}
         />
       )}
     </div>

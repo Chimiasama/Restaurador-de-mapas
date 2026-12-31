@@ -650,6 +650,8 @@ ipcMain.handle('desktop:projetos-obter', async (_event, id) => {
   const colorizacaoBytes = fs.existsSync(colorPath) ? fs.readFileSync(colorPath) : null;
   const enhancePath = path.join(folder, 'melhoria.png');
   const melhoriaBytes = fs.existsSync(enhancePath) ? fs.readFileSync(enhancePath) : null;
+  const cleanBgPath = path.join(folder, 'fundoLimpo.png');
+  const fundoLimpoBytes = fs.existsSync(cleanBgPath) ? fs.readFileSync(cleanBgPath) : null;
 
   return {
     ...meta,
@@ -657,6 +659,7 @@ ipcMain.handle('desktop:projetos-obter', async (_event, id) => {
     miniaturaBytes: miniaturaBytes ? new Uint8Array(miniaturaBytes) : null,
     colorizacaoBytes: colorizacaoBytes ? new Uint8Array(colorizacaoBytes) : null,
     melhoriaBytes: melhoriaBytes ? new Uint8Array(melhoriaBytes) : null,
+    fundoLimpoBytes: fundoLimpoBytes ? new Uint8Array(fundoLimpoBytes) : null,
   };
 });
 
@@ -689,6 +692,19 @@ ipcMain.handle('desktop:projetos-salvar', async (_event, payload) => {
     fs.unlinkSync(enhancePath);
   }
 
+  const cleanBgPath = path.join(folder, 'fundoLimpo.png');
+  if (payload.fundoLimpoBytes) {
+    fs.writeFileSync(cleanBgPath, Buffer.from(payload.fundoLimpoBytes));
+  } else if (payload.fundoLimpoBytes === null && fs.existsSync(cleanBgPath)) {
+    fs.unlinkSync(cleanBgPath);
+  }
+
+  let safeTraducao = undefined;
+  if (payload.traducao && typeof payload.traducao === 'object') {
+    safeTraducao = { ...payload.traducao };
+    delete safeTraducao.fundoLimpoBlob;
+  }
+
   const meta = {
     id: payload.id,
     nome: String(payload.nome || 'Mapa sem título').slice(0, 200),
@@ -697,7 +713,7 @@ ipcMain.handle('desktop:projetos-salvar', async (_event, payload) => {
     altura: Number(payload.altura) || 0,
     tamanhoBytes: Number(payload.tamanhoBytes) || 0,
     ajustes: payload.ajustes,
-    traducao: payload.traducao || undefined,
+    traducao: safeTraducao,
     grade: payload.grade || undefined,
     pois: payload.pois || undefined,
     nevoa: payload.nevoa || undefined,
@@ -999,6 +1015,56 @@ ipcMain.handle('desktop:gemini-melhorar', async (_event, body) => {
     const img = interaction.output_image;
     if (!img || !img.data) {
       throw new Error('O modelo não retornou uma imagem melhorada.');
+    }
+    return {
+      imagemBase64: img.data,
+      mimeType: img.mime_type || 'image/png',
+    };
+  } catch (err) {
+    throw new Error(formatGeminiError(err));
+  }
+});
+
+ipcMain.handle('desktop:gemini-criar-mapa', async (_event, body) => {
+  try {
+    const ai = await createGeminiClient();
+    const descricao = body && typeof body.descricao === 'string' ? body.descricao.trim() : '';
+    if (!descricao) {
+      throw new Error('Descreva o mapa que você deseja criar.');
+    }
+
+    const styleKey = body.estilo && STYLE_PROMPTS[body.estilo] ? body.estilo : 'pergaminho';
+    const { rules } = getMapTypeRules(body && body.tipoMapa);
+    const model = (body && body.modelo && String(body.modelo).trim()) || DEFAULT_IMAGE_MODEL;
+    const allowedAr = new Set(SUPPORTED_ASPECT_RATIOS.map((a) => a.label));
+    const aspectRatio =
+      body.aspectRatio && allowedAr.has(body.aspectRatio) ? body.aspectRatio : '16:9';
+    const requestedSize =
+      body.imageSize && VALID_IMAGE_SIZES.has(body.imageSize) ? body.imageSize : '2K';
+
+    const responseFormat = { type: 'image', aspect_ratio: aspectRatio };
+    if (modelSupportsImageSize(model)) {
+      responseFormat.image_size = requestedSize;
+    }
+
+    const prompt =
+      `Create a top-down tabletop RPG map of type: ${rules.rotulo} (${rules.descricao}). ` +
+      `Style guidance: ${STYLE_PROMPTS[styleKey].replace(/^Colorize strictly/i, 'Illustrate strictly')} ` +
+      `Map contents requested by user: ${descricao} ` +
+      SHARED_PROMPTS.blankMapCreationTail;
+
+    const interaction = await withRetry(() =>
+      ai.interactions.create({
+        model,
+        input: [{ type: 'text', text: prompt }],
+        response_format: responseFormat,
+        store: false,
+      })
+    );
+
+    const img = interaction.output_image;
+    if (!img || !img.data) {
+      throw new Error('O modelo não retornou nenhuma imagem ao criar o mapa.');
     }
     return {
       imagemBase64: img.data,

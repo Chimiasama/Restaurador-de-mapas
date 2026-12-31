@@ -21,7 +21,7 @@ import {
   getLabelCategoryMeta,
 } from '../config/mapPrompts';
 import { validateTranslations } from '../image/translationValidator';
-import { FANTASY_FONTS } from '../image/textRenderer';
+import { FANTASY_FONTS, createDefaultCurvePoints } from '../image/textRenderer';
 import type {
   FantasyFontId,
   GlossaryEntry,
@@ -41,6 +41,12 @@ interface TranslationPanelProps {
   onChangeMapType: (tipo: MapTypeId) => void;
   isDetecting: boolean;
   isTranslating: boolean;
+  isRunningLaMa?: boolean;
+  hasCleanBg?: boolean;
+  lamaAvailable?: boolean;
+  onRunLaMa?: () => void;
+  onClearCleanBg?: () => void;
+  onApplyAllCategoryStyles?: () => void;
   showTranslatedText: boolean;
   showEraseLayer: boolean;
   brushMode: 'off' | 'limpar' | 'restaurar';
@@ -74,6 +80,12 @@ export const TranslationPanel: React.FC<TranslationPanelProps> = ({
   onChangeMapType,
   isDetecting,
   isTranslating,
+  isRunningLaMa = false,
+  hasCleanBg = false,
+  lamaAvailable = false,
+  onRunLaMa,
+  onClearCleanBg,
+  onApplyAllCategoryStyles,
   showTranslatedText,
   showEraseLayer,
   brushMode,
@@ -123,7 +135,7 @@ export const TranslationPanel: React.FC<TranslationPanelProps> = ({
     [items, selectedId]
   );
 
-  const busy = isDetecting || isTranslating;
+  const busy = isDetecting || isTranslating || isRunningLaMa;
 
   return (
     <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
@@ -191,6 +203,44 @@ export const TranslationPanel: React.FC<TranslationPanelProps> = ({
             Adicionar manual
           </button>
         </div>
+
+        {(onApplyAllCategoryStyles || (lamaAvailable && onRunLaMa)) && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {onApplyAllCategoryStyles && items.length > 0 && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={onApplyAllCategoryStyles}
+                className="flex-1 inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded text-[11px] font-medium border border-[#D4D0C5] dark:border-[#262C38] text-[#2A2F3A] dark:text-[#C5CDDC] hover:bg-[#ECEAE3] dark:hover:bg-[#1D2330] disabled:opacity-45 whitespace-nowrap"
+              >
+                <Sparkles className="w-3 h-3 text-[#B8862D] dark:text-[#D4A14A]" aria-hidden="true" />
+                Estilos por categoria
+              </button>
+            )}
+            {lamaAvailable && onRunLaMa && (
+              <button
+                type="button"
+                disabled={busy || counts.aprovado === 0}
+                onClick={onRunLaMa}
+                title="Apaga textos aprovados em recortes com contexto via LaMa local (preserva traços de floresta/montanha)"
+                className="flex-1 inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded text-[11px] font-semibold border border-[#B8862D]/60 dark:border-[#D4A14A]/60 text-[#8F651A] dark:text-[#E2B45E] hover:bg-[#B8862D]/10 disabled:opacity-45 whitespace-nowrap"
+              >
+                <Eraser className="w-3 h-3" aria-hidden="true" />
+                {isRunningLaMa ? 'Limpando...' : hasCleanBg ? 'Atualizar LaMa' : 'Limpar (LaMa)'}
+              </button>
+            )}
+            {hasCleanBg && onClearCleanBg && (
+              <button
+                type="button"
+                onClick={onClearCleanBg}
+                title="Remover camada de fundo limpo LaMa"
+                className="px-2 py-1.5 rounded text-[11px] text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30"
+              >
+                <Trash2 className="w-3 h-3" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        )}
 
         {/* Camadas e aprovação explícita */}
         <div className="pt-2 border-t border-[#EAE7DF] dark:border-[#1E2430] space-y-2">
@@ -613,6 +663,58 @@ export const TranslationPanel: React.FC<TranslationPanelProps> = ({
                           className="studio-slider"
                         />
                       </label>
+                    </div>
+
+                    {/* Curva livre multi-ponto (rios sinuosos, costas e cordilheiras) */}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {!item.curvaPontos || item.curvaPontos.length < 2 ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateItem(item.id, {
+                              curvaPontos: createDefaultCurvePoints(item),
+                            })
+                          }
+                          className="px-2 py-1 rounded text-[10px] font-medium border border-[#DCD9D0] dark:border-[#262C38] text-[#424854] dark:text-[#AEB7C7] hover:bg-[#ECEAE3] dark:hover:bg-[#1D2330]"
+                        >
+                          Ativar curva livre (3 pts p/ rio)
+                        </button>
+                      ) : (
+                        <>
+                          <span className="text-[10px] text-[#8F651A] dark:text-[#E2B45E] font-medium">
+                            Curva ativa ({item.curvaPontos.length} pts)
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const pts = item.curvaPontos ?? [];
+                              if (pts.length >= 2) {
+                                const last = pts[pts.length - 1];
+                                const prev = pts[pts.length - 2];
+                                onUpdateItem(item.id, {
+                                  curvaPontos: [
+                                    ...pts,
+                                    {
+                                      x: Math.round(last.x + (last.x - prev.x) * 0.5),
+                                      y: Math.round(last.y + (last.y - prev.y) * 0.5),
+                                    },
+                                  ],
+                                });
+                              }
+                            }}
+                            className="px-1.5 py-0.5 rounded text-[10px] border border-[#DCD9D0] dark:border-[#262C38] text-[#424854] dark:text-[#AEB7C7]"
+                          >
+                            + Ponto
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onUpdateItem(item.id, { curvaPontos: undefined })}
+                            className="px-1.5 py-0.5 rounded text-[10px] text-red-600 dark:text-red-400 hover:underline"
+                          >
+                            Desativar
+                          </button>
+                        </>
+                      )}
                     </div>
 
                     <div className="space-y-1">

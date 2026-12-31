@@ -53,5 +53,6 @@ contextBridge.exposeInMainWorld('desktopApi', {
     traduzir: (body) => ipcRenderer.invoke('desktop:gemini-traduzir', body),
     colorir: (body) => ipcRenderer.invoke('desktop:gemini-colorir', body),
     melhorar: (body) => ipcRenderer.invoke('desktop:gemini-melhorar', body),
+    criarMapa: (body) => ipcRenderer.invoke('desktop:gemini-criar-mapa', body),
   },
 });

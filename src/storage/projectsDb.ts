@@ -95,7 +95,14 @@ export async function getProject(id: string): Promise<ProjectRecord | null> {
         ? new Blob([new Uint8Array(full.miniaturaBytes)], { type: 'image/jpeg' })
         : null,
       ajustes: full.ajustes,
-      traducao: full.traducao,
+      traducao: full.traducao
+        ? {
+            ...full.traducao,
+            fundoLimpoBlob: full.fundoLimpoBytes
+              ? new Blob([new Uint8Array(full.fundoLimpoBytes)], { type: 'image/png' })
+              : null,
+          }
+        : undefined,
       grade: full.grade,
       pois: full.pois,
       nevoa: full.nevoa,
@@ -105,6 +112,7 @@ export async function getProject(id: string): Promise<ProjectRecord | null> {
             estilo: full.colorizacao.estilo,
             intensidade: full.colorizacao.intensidade,
             ativa: full.colorizacao.ativa,
+            modoCriativo: full.colorizacao.modoCriativo,
             alinhamento: full.colorizacao.alinhamento,
             imagem: full.colorizacaoBytes
               ? new Blob([new Uint8Array(full.colorizacaoBytes)], { type: 'image/png' })
@@ -155,6 +163,13 @@ export async function saveProject(record: ProjectRecord): Promise<ProjectRecord>
     const enhanceArr = payload.melhoria?.imagem
       ? new Uint8Array(await payload.melhoria.imagem.arrayBuffer())
       : null;
+    const cleanBgArr = payload.traducao?.fundoLimpoBlob
+      ? new Uint8Array(await payload.traducao.fundoLimpoBlob.arrayBuffer())
+      : null;
+
+    const traducaoSemBlob = payload.traducao
+      ? { ...payload.traducao, fundoLimpoBlob: undefined }
+      : undefined;
 
     await window.desktopApi.projetos.salvar({
       id: payload.id,
@@ -164,7 +179,7 @@ export async function saveProject(record: ProjectRecord): Promise<ProjectRecord>
       altura: payload.altura,
       tamanhoBytes: payload.tamanhoBytes,
       ajustes: payload.ajustes,
-      traducao: payload.traducao,
+      traducao: traducaoSemBlob,
       grade: payload.grade,
       pois: payload.pois,
       nevoa: payload.nevoa,
@@ -174,6 +189,7 @@ export async function saveProject(record: ProjectRecord): Promise<ProjectRecord>
             estilo: payload.colorizacao.estilo,
             intensidade: payload.colorizacao.intensidade,
             ativa: payload.colorizacao.ativa,
+            modoCriativo: payload.colorizacao.modoCriativo,
             alinhamento: payload.colorizacao.alinhamento,
           }
         : null,
@@ -189,6 +205,7 @@ export async function saveProject(record: ProjectRecord): Promise<ProjectRecord>
       miniaturaBytes: thumbArr,
       colorizacaoBytes: colorArr,
       melhoriaBytes: enhanceArr,
+      fundoLimpoBytes: cleanBgArr,
     });
     return payload;
   }

@@ -88,6 +88,7 @@ export interface DesktopProjectMeta {
     estilo: ColorizeStyleId;
     intensidade: number;
     ativa: boolean;
+    modoCriativo?: boolean;
     alinhamento: SavedAlignmentSummary | null;
   } | null;
   melhoria?: {
@@ -104,6 +105,7 @@ export interface DesktopProjectFull extends DesktopProjectMeta {
   miniaturaBytes: Uint8Array | null;
   colorizacaoBytes?: Uint8Array | null;
   melhoriaBytes?: Uint8Array | null;
+  fundoLimpoBytes?: Uint8Array | null;
 }
 
 export interface DesktopApiBridge {
@@ -173,6 +175,7 @@ export interface DesktopApiBridge {
         estilo: ColorizeStyleId;
         intensidade: number;
         ativa: boolean;
+        modoCriativo?: boolean;
         alinhamento: SavedAlignmentSummary | null;
       } | null;
       melhoria?: {
@@ -185,6 +188,7 @@ export interface DesktopApiBridge {
       miniaturaBytes?: Uint8Array | null;
       colorizacaoBytes?: Uint8Array | null;
       melhoriaBytes?: Uint8Array | null;
+      fundoLimpoBytes?: Uint8Array | null;
     }): Promise<DesktopProjectMeta>;
     renomear(id: string, novoNome: string): Promise<DesktopProjectMeta>;
     excluir(id: string): Promise<{ excluido: boolean }>;
@@ -196,6 +200,7 @@ export interface DesktopApiBridge {
     traduzir(body: unknown): Promise<{ traducoes: unknown[] }>;
     colorir(body: unknown): Promise<{ imagemBase64: string; mimeType: string }>;
     melhorar(body: unknown): Promise<{ imagemBase64: string; mimeType: string }>;
+    criarMapa(body: unknown): Promise<{ imagemBase64: string; mimeType: string }>;
   };
 }
 

@@ -289,4 +289,46 @@ export class GeminiProvider implements AIProvider {
     entrada.onProgress?.(100, 'Colorização recebida.');
     return base64ToBlob(payload.imagemBase64, payload.mimeType || 'image/png');
   }
+
+  async criarMapa(entrada: {
+    descricao: string;
+    tipoMapa: string;
+    estilo: string;
+    aspectRatio: string;
+    imageSize?: GeminiImageSize;
+  }): Promise<Blob> {
+    const model =
+      this.config.getModels().colorir?.trim() || 'gemini-nano-banana-3';
+    const imageSize = entrada.imageSize ?? this.config.getImageSize?.() ?? '2K';
+    const body = {
+      descricao: entrada.descricao,
+      tipoMapa: entrada.tipoMapa,
+      estilo: entrada.estilo,
+      aspectRatio: entrada.aspectRatio,
+      imageSize,
+      modelo: model,
+    };
+
+    if (isDesktop && window.desktopApi) {
+      const res = await window.desktopApi.gemini.criarMapa(body);
+      return base64ToBlob(res.imagemBase64, res.mimeType || 'image/png');
+    }
+
+    const res = await fetch('/api/gemini/criar-mapa', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const payload = (await res.json().catch(() => ({}))) as {
+      imagemBase64?: string;
+      mimeType?: string;
+      error?: string;
+    };
+    if (!res.ok || !payload.imagemBase64) {
+      throw new Error(
+        payload.error || `Falha ao criar mapa com Gemini (HTTP ${res.status}).`
+      );
+    }
+    return base64ToBlob(payload.imagemBase64, payload.mimeType || 'image/png');
+  }
 }
