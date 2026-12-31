@@ -1,0 +1,6 @@
+{
+  "name": "Restaurador de Mapas de RPG",
+  "description": "Ferramenta de restauração não destrutiva para mapas de RPG com ajustes em canvas, comparador antes/depois, projetos locais em IndexedDB e arquitetura preparada para IA.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

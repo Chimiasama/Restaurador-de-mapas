@@ -1,0 +1,27 @@
+appId: br.com.restauradormapaderpg.app
+productName: Restaurador de Mapas de RPG
+copyright: Restaurador de Mapas de RPG
+directories:
+  output: release
+files:
+  - dist/**/*
+  - electron/main.cjs
+  - electron/preload.cjs
+  - package.json
+asar: true
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  artifactName: Restaurador-de-Mapas-de-RPG-Setup-${version}.${ext}
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Restaurador de Mapas de RPG
+  installerLanguages:
+    - pt_BR
+  language: "1046"

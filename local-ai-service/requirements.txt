@@ -1,0 +1,12 @@
+fastapi>=0.111.0
+uvicorn>=0.30.0
+pillow>=10.0.0
+numpy>=1.26.0
+pydantic>=2.7.0
+
+# OCR local em CPU (sem CUDA — compativel com PC AMD)
+paddlepaddle>=2.6.0
+paddleocr>=2.7.3
+
+# Apagamento de texto local com LaMa (sem exigir CUDA)
+simple-lama-inpainting>=0.1.2
