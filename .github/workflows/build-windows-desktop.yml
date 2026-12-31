@@ -4,10 +4,10 @@ on:
   workflow_dispatch:
     inputs:
       publish_release:
-        description: "Também criar uma Release (rascunho) com o .exe anexado?"
+        description: "Criar Release (rascunho) com o .exe anexado (não usa cota de artefatos)"
         required: false
         type: boolean
-        default: false
+        default: true
       release_tag:
         description: "Tag da release (opcional, ex: v0.1.0-base)"
         required: false
@@ -56,6 +56,8 @@ jobs:
         run: ls -lh release/
 
       - name: Enviar instalador (.exe) como Artefato para download
+        id: upload_artifact
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: Restaurador-de-Mapas-Windows-Setup
@@ -65,27 +67,41 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Criar Release em rascunho (opcional)
+      - name: Criar Release em rascunho com o instalador (.exe)
+        id: upload_release
         if: ${{ inputs.publish_release == true }}
         env:
           GH_TOKEN: ${{ github.token }}
           TAG_INPUT: ${{ inputs.release_tag }}
         shell: bash
         run: |
-          TAG="${TAG_INPUT:-desktop-$(date -u +%Y%m%d-%H%M)}"
-          gh release create "$TAG" release/*.exe \
+          TAG="${TAG_INPUT:-desktop-$(date -u +%Y%m%d-%H%M)-r${GITHUB_RUN_NUMBER}}"
+          RELEASE_URL=$(gh release create "$TAG" release/*.exe \
             --draft \
             --title "Restaurador de Mapas de RPG ($TAG)" \
-            --notes "Build manual Windows (.exe) gerada pelo GitHub Actions."
+            --notes "Build manual Windows (.exe) gerada pelo GitHub Actions.")
+          echo "release_url=$RELEASE_URL" >> "$GITHUB_OUTPUT"
+          echo "Release rascunho criada: $RELEASE_URL"
+
+      - name: Verificar se ao menos um pacote foi publicado
+        shell: bash
+        run: |
+          if [ "${{ steps.upload_artifact.outcome }}" != "success" ] && [ "${{ steps.upload_release.outcome }}" != "success" ]; then
+            echo "::error::Nem o artefato nem a Release em rascunho foram publicados."
+            exit 1
+          fi
 
       - name: Resumo da execução
         shell: bash
         run: |
-          cat <<'EOF' >> "$GITHUB_STEP_SUMMARY"
+          cat <<EOF >> "$GITHUB_STEP_SUMMARY"
           ## Instalador Windows pronto
 
-          1. Baixe o artefato **Restaurador-de-Mapas-Windows-Setup** nesta página.
-          2. Extraia o `.zip` e execute o instalador `.exe`.
-          3. Abra **Configurações → Chave do Gemini** e cole sua chave do Google AI Studio (`aistudio.google.com/apikey`).
+          - **Artefato do Actions:** ${{ steps.upload_artifact.outcome }}
+          - **Release em rascunho:** ${{ steps.upload_release.outputs.release_url || 'não solicitada' }}
+
+          1. Baixe o instalador \`.exe\` pela **Release em rascunho** (não consome cota de artefatos) ou pelo artefato **Restaurador-de-Mapas-Windows-Setup**.
+          2. Execute o instalador \`.exe\`.
+          3. Abra **Configurações → Chave do Gemini** e cole sua chave do Google AI Studio (\`aistudio.google.com/apikey\`).
           4. Clique em **Salvar chave** e depois em **Testar chave**.
           EOF

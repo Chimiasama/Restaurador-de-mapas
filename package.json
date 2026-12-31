@@ -1,8 +1,9 @@
 {
-  "name": "react-example",
+  "name": "restaurador-de-mapas-rpg",
   "private": true,
-  "version": "0.0.0",
+  "version": "0.1.0",
   "type": "module",
+  "main": "electron/main.cjs",
   "scripts": {
     "dev": "tsx server.ts",
     "start": "node server.ts",

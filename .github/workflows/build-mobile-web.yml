@@ -3,6 +3,11 @@ name: Uso no Celular (Web / PWA)
 on:
   workflow_dispatch:
     inputs:
+      publish_release:
+        description: "Criar Release em rascunho com o .zip anexado (não usa cota de artefatos)"
+        required: false
+        type: boolean
+        default: true
       publish_pages:
         description: "Publicar no GitHub Pages? (exige Pages habilitado nas configurações do repo)"
         required: false
@@ -10,7 +15,7 @@ on:
         default: false
 
 permissions:
-  contents: read
+  contents: write
   pages: write
   id-token: write
 
@@ -42,19 +47,44 @@ jobs:
           ELECTRON_BUILD: "true"
         run: npx vite build
 
-      - name: Conferir manifest mobile no pacote
+      - name: Conferir manifest mobile no pacote e compactar
         run: |
           test -f dist/index.html
           test -f dist/manifest.webmanifest
           ls -lh dist/
+          (cd dist && zip -r ../Restaurador-de-Mapas-Web-Celular.zip .)
+          ls -lh Restaurador-de-Mapas-Web-Celular.zip
 
       - name: Enviar pacote para download (Artefato)
+        id: upload_artifact
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: Restaurador-de-Mapas-Web-Celular
           path: dist/
           if-no-files-found: error
           retention-days: 30
+
+      - name: Criar Release em rascunho com o pacote Web/Celular
+        id: upload_release
+        if: ${{ inputs.publish_release == true }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="web-$(date -u +%Y%m%d-%H%M)-r${GITHUB_RUN_NUMBER}"
+          RELEASE_URL=$(gh release create "$TAG" Restaurador-de-Mapas-Web-Celular.zip \
+            --draft \
+            --title "Restaurador de Mapas — Web/Celular ($TAG)" \
+            --notes "Build manual Web/Celular (PWA) gerada pelo GitHub Actions. Extraia o .zip e sirva via HTTPS ou rede local.")
+          echo "release_url=$RELEASE_URL" >> "$GITHUB_OUTPUT"
+          echo "Release rascunho criada: $RELEASE_URL"
+
+      - name: Verificar se ao menos um pacote foi publicado
+        run: |
+          if [ "${{ steps.upload_artifact.outcome }}" != "success" ] && [ "${{ steps.upload_release.outcome }}" != "success" ]; then
+            echo "::error::Nem o artefato nem a Release em rascunho foram publicados."
+            exit 1
+          fi
 
       - name: Preparar pacote para GitHub Pages (opcional)
         if: ${{ inputs.publish_pages == true }}
@@ -64,15 +94,16 @@ jobs:
 
       - name: Resumo da execução
         run: |
-          cat <<'EOF' >> "$GITHUB_STEP_SUMMARY"
+          cat <<EOF >> "$GITHUB_STEP_SUMMARY"
           ## Build Web / Celular concluída
 
-          Artefato disponível: **Restaurador-de-Mapas-Web-Celular** (pasta `dist/` pronta com `manifest.webmanifest`).
+          - **Artefato do Actions:** ${{ steps.upload_artifact.outcome }}
+          - **Release em rascunho:** ${{ steps.upload_release.outputs.release_url || 'não solicitada' }}
 
           **Como usar no celular:**
-          - O repositório é privado: por padrão o pacote fica disponível como artefato para hospedar onde preferir (Vercel/Netlify/servidor local na sua rede Wi-Fi).
-          - No modo puramente estático funcionam ajustes de imagem, pincel manual, grade, POIs, névoa, projetos locais (IndexedDB) e exportação (incluindo preset Tecido).
-          - Operações com IA Gemini na versão web exigem rodar também o servidor `server.ts` com `GEMINI_API_KEY`.
+          - O repositório é privado: baixe o \`.zip\` na Release em rascunho (não consome a cota de armazenamento de artefatos do GitHub Actions) ou como artefato quando houver cota disponível.
+          - No modo puramente estático funcionam ajustes de imagem, pincel manual, grade, POIs, névoa, projetos locais (IndexedDB) e exportação (incluindo preset Tecido e PDF em escala real).
+          - Operações com IA Gemini na versão web exigem rodar também o servidor \`server.ts\` com \`GEMINI_API_KEY\`.
           EOF
 
   deploy-pages:
