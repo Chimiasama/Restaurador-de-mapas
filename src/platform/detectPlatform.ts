@@ -191,6 +191,7 @@ export interface DesktopApiBridge {
   };
 
   gemini: {
+    testarChave(modelo?: string): Promise<{ ok: boolean; modeloTestado: string; mensagem: string }>;
     detectarTexto(body: unknown): Promise<{ textos: unknown[] }>;
     traduzir(body: unknown): Promise<{ traducoes: unknown[] }>;
     colorir(body: unknown): Promise<{ imagemBase64: string; mimeType: string }>;

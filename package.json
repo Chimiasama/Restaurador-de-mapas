@@ -9,7 +9,11 @@
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test:core": "tsx scripts/verify-core.ts",
+    "electron:dev": "ELECTRON_DEV=true electron electron/main.cjs",
+    "electron:build-web": "cross-env ELECTRON_BUILD=true vite build",
+    "electron:dist": "cross-env ELECTRON_BUILD=true vite build && electron-builder --win nsis"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

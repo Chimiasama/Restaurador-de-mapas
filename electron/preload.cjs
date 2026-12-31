@@ -48,6 +48,7 @@ contextBridge.exposeInMainWorld('desktopApi', {
   },
 
   gemini: {
+    testarChave: (modelo) => ipcRenderer.invoke('desktop:gemini-testar', modelo),
     detectarTexto: (body) => ipcRenderer.invoke('desktop:gemini-detectar', body),
     traduzir: (body) => ipcRenderer.invoke('desktop:gemini-traduzir', body),
     colorir: (body) => ipcRenderer.invoke('desktop:gemini-colorir', body),

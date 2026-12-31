@@ -1,4 +1,10 @@
-import type { AIOperationName, GlossaryEntry } from '../types/app';
+import type {
+  AIOperationName,
+  GeminiImageSize,
+  GlossaryEntry,
+  LabelCategory,
+  MapTypeId,
+} from '../types/app';
 
 export type AICapabilityMap = Record<AIOperationName, boolean>;
 
@@ -6,12 +12,14 @@ export interface ImagePayload {
   imagem: Blob;
   largura: number;
   altura: number;
+  tipoMapa?: MapTypeId;
   onProgress?: (percent: number, stage: string) => void;
 }
 
 export interface DetectedTextRegion {
   id: string;
   textoOriginal: string;
+  categoria?: LabelCategory;
   x: number;
   y: number;
   largura: number;
@@ -24,10 +32,11 @@ export interface DetectedTextRegion {
 }
 
 export interface TranslateTextInput {
-  regioes: Array<{ id: string; textoOriginal: string }>;
+  regioes: Array<{ id: string; textoOriginal: string; categoria?: LabelCategory }>;
   idiomaOrigem: 'en';
   idiomaDestino: 'pt-BR';
   glossario: GlossaryEntry[];
+  tipoMapa?: MapTypeId;
 }
 
 export interface TranslatedTextRegion {
@@ -41,10 +50,12 @@ export interface EraseTextInput extends ImagePayload {
 
 export interface UpscaleInput extends ImagePayload {
   fator: 2 | 4;
+  imageSize?: GeminiImageSize;
 }
 
 export interface ColorizeInput extends ImagePayload {
   instrucoesEstilo?: string;
+  imageSize?: GeminiImageSize;
 }
 
 export interface AIProvider {

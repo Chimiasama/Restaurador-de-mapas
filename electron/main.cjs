@@ -9,27 +9,75 @@ const LOCAL_AI_CONFIG_FILE = 'local-ai-config.json';
 const ENCRYPTED_KEY_FILE = 'gemini-key.enc';
 const SAFE_ID_RE = /^[a-zA-Z0-9_-]{1,80}$/;
 const DEFAULT_TEXT_MODEL = 'gemini-helium';
-const DEFAULT_IMAGE_MODEL = 'gemini-3.1-flash-lite-image';
+const DEFAULT_IMAGE_MODEL = 'gemini-nano-banana-3';
+
+const SHARED_PROMPTS = JSON.parse(
+  fs.readFileSync(path.join(__dirname, '..', 'shared', 'mapPrompts.json'), 'utf-8')
+);
+const STYLE_PROMPTS = SHARED_PROMPTS.stylePrompts;
+const LABEL_CATEGORY_KEYS = Object.keys(SHARED_PROMPTS.labelCategories);
+const VALID_IMAGE_SIZES = new Set(['1K', '2K', '4K']);
+
+function getMapTypeRules(tipoMapa) {
+  const key =
+    tipoMapa && tipoMapa in SHARED_PROMPTS.mapTypes
+      ? tipoMapa
+      : SHARED_PROMPTS.defaultMapType;
+  return { id: key, rules: SHARED_PROMPTS.mapTypes[key] };
+}
+
+function modelSupportsImageSize(modelId) {
+  const m = String(modelId || '').trim().toLowerCase();
+  if (!m || m.includes('flash-lite-image')) return false;
+  return (
+    m.includes('nano-banana-3') ||
+    m.includes('nano-banana-2.1') ||
+    m.includes('3-pro-image')
+  );
+}
+
+function formatGeminiError(err) {
+  const raw = err instanceof Error ? err.message : 'Erro desconhecido ao comunicar com o Gemini.';
+  if (raw.includes('API_KEY_INVALID') || raw.includes('PERMISSION_DENIED') || raw.includes('401') || raw.includes('403')) {
+    return 'A chave da API do Gemini foi recusada. Verifique se ela está correta e ativa em aistudio.google.com/apikey.';
+  }
+  if (raw.toLowerCase().includes('billing') || raw.toLowerCase().includes('payment')) {
+    return 'Este modelo exige faturamento (billing) ativo no Google AI Studio. Ative em aistudio.google.com/apikey ou use o provedor local (ComfyUI).';
+  }
+  if (raw.includes('RESOURCE_EXHAUSTED') || raw.includes('429')) {
+    return 'Limite de requisições ou cota do Gemini atingido temporariamente (429). Aguarde alguns instantes e tente novamente.';
+  }
+  if (raw.includes('NOT_FOUND') || raw.includes('404')) {
+    return 'Modelo Gemini não encontrado. Confira o identificador do modelo nas Configurações.';
+  }
+  return raw;
+}
+
+async function withRetry(fn, maxRetries = 2) {
+  let lastError;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastError = err;
+      const msg = err instanceof Error ? err.message : '';
+      const isRetryable =
+        msg.includes('429') ||
+        msg.includes('503') ||
+        msg.includes('500') ||
+        msg.includes('RESOURCE_EXHAUSTED') ||
+        msg.includes('fetch failed');
+      if (!isRetryable || attempt === maxRetries) {
+        throw err;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 650 * (attempt + 1)));
+    }
+  }
+  throw lastError;
+}
 
 let activeComfyCancel = false;
 let activeAbortController = null;
-
-const STYLE_PROMPTS = {
-  pergaminho:
-    'Colorize strictly in a warm classic antique parchment cartography palette: aged ivory and soft ochre paper, muted forest sage greens for trees, dusty slate-blue for rivers and seas, gentle warm sepia-brown for mountains and roads, subtle sandstone tones for castles and villages.',
-  aquarela:
-    'Colorize strictly in delicate hand-painted watercolor washes: soft translucent cerulean blues for water, pale moss and olive greens for forests, gentle misty grey-violet and taupe for mountains, light creamy paper background, subtle organic pigment bleeding while keeping every line crisp.',
-  realista:
-    'Colorize strictly in grounded naturalistic satellite-inspired tabletop cartography colors: deep realistic ocean and river blues, varied pine and woodland greens, rocky grey-brown alpine mountain slopes with faint ridges, earthy dirt roads, subdued stone roofs.',
-  masmorra:
-    'Colorize strictly in atmospheric dark fantasy dungeon colors: cool charcoal-slate stone floors, weathered damp grey-blue walls, subtle torchlight amber warmth only near key chambers or entrances, deep moody shadows along outer borders.',
-  neve:
-    'Colorize strictly in a crisp winter frost cartography palette: pale glacial white and ice-blue terrain, frosty silver-grey mountains, muted evergreen pines dusted with snow, deep wintry slate-blue water and rivers.',
-  deserto:
-    'Colorize strictly in an arid desert cartography palette: sunlit golden dunes and warm ochre sands, terracotta and sandstone mesas and mountains, faint dry sage brush, deep oasis teal for any rivers or water.',
-  vulcao:
-    'Colorize strictly in a volcanic ashlands cartography palette: dark basalt charcoal and soot-grey terrain, muted smoky umber mountains, restrained ember-amber and crimson accents only inside craters, fissures, or molten zones, ash-tinted dark waters.',
-};
 
 const SUPPORTED_ASPECT_RATIOS = [
   { label: '1:1', value: 1 },
@@ -151,7 +199,7 @@ async function createGeminiClient() {
   const { GoogleGenAI } = await import('@google/genai');
   return new GoogleGenAI({
     apiKey,
-    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    httpOptions: { headers: { 'User-Agent': 'restaurador-mapas-rpg-desktop' } },
   });
 }
 
@@ -689,185 +737,276 @@ ipcMain.handle('desktop:projetos-excluir', async (_event, id) => {
 // IPC: Chamadas Gemini no processo principal (chave segura fora do renderer)
 // =========================================================================
 
-ipcMain.handle('desktop:gemini-detectar', async (_event, body) => {
-  const ai = await createGeminiClient();
-  const model = (body && body.modelo && String(body.modelo).trim()) || DEFAULT_TEXT_MODEL;
-  const mimeType =
-    body.mimeType === 'image/png' || body.mimeType === 'image/webp'
-      ? body.mimeType
-      : 'image/jpeg';
-  const cleanBase64 = String(body.imagemBase64 || '').replace(
-    /^data:image\/[a-zA-Z+]+;base64,/,
-    ''
-  );
+ipcMain.handle('desktop:gemini-testar', async (_event, modelo) => {
+  try {
+    const ai = await createGeminiClient();
+    const model = (typeof modelo === 'string' && modelo.trim()) || DEFAULT_TEXT_MODEL;
+    const interaction = await withRetry(
+      () =>
+        ai.interactions.create({
+          model,
+          input: 'Responda apenas com a palavra: OK',
+          generation_config: { thinking_level: 'minimal' },
+          store: false,
+        }),
+      1
+    );
+    const reply = (interaction.output_text || '').trim().slice(0, 60);
+    return {
+      ok: true,
+      modeloTestado: model,
+      mensagem: `Chave válida! Modelo "${model}" respondeu corretamente${reply ? ` ("${reply}")` : ''}.`,
+    };
+  } catch (err) {
+    throw new Error(formatGeminiError(err));
+  }
+});
 
-  const schema = {
-    type: 'object',
-    properties: {
-      textos: {
-        type: 'array',
-        items: {
-          type: 'object',
-          properties: {
-            texto: { type: 'string' },
-            x: { type: 'number' },
-            y: { type: 'number' },
-            largura: { type: 'number' },
-            altura: { type: 'number' },
-            angulo: { type: 'number' },
-            tamanho: { type: 'number' },
-            cor: { type: 'string' },
-            curvatura: { type: 'number' },
-            maiusculas: { type: 'boolean' },
+ipcMain.handle('desktop:gemini-detectar', async (_event, body) => {
+  try {
+    const ai = await createGeminiClient();
+    const model = (body && body.modelo && String(body.modelo).trim()) || DEFAULT_TEXT_MODEL;
+    const { rules } = getMapTypeRules(body && body.tipoMapa);
+    const mimeType =
+      body.mimeType === 'image/png' || body.mimeType === 'image/webp'
+        ? body.mimeType
+        : 'image/jpeg';
+    const cleanBase64 = String(body.imagemBase64 || '').replace(
+      /^data:image\/[a-zA-Z+]+;base64,/,
+      ''
+    );
+
+    const schema = {
+      type: 'object',
+      properties: {
+        textos: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              texto: { type: 'string' },
+              categoria: { type: 'string', enum: LABEL_CATEGORY_KEYS },
+              x: { type: 'number' },
+              y: { type: 'number' },
+              largura: { type: 'number' },
+              altura: { type: 'number' },
+              angulo: { type: 'number' },
+              tamanho: { type: 'number' },
+              cor: { type: 'string' },
+              curvatura: { type: 'number' },
+              maiusculas: { type: 'boolean' },
+            },
+            required: ['texto', 'categoria', 'x', 'y', 'largura', 'altura', 'angulo', 'tamanho', 'cor'],
           },
-          required: ['texto', 'x', 'y', 'largura', 'altura', 'angulo', 'tamanho', 'cor'],
         },
       },
-    },
-    required: ['textos'],
-  };
+      required: ['textos'],
+    };
 
-  const interaction = await ai.interactions.create({
-    model,
-    system_instruction:
-      'Você é um especialista em OCR cartográfico de mapas de RPG. Identifique TODOS os textos legíveis, retornando o texto exato (sem traduzir), caixa delimitadora normalizada (0..1000), ângulo, tamanho, cor hexadecimal e curvatura.',
-    input: [
-      { type: 'image', mime_type: mimeType, data: cleanBase64 },
-      { type: 'text', text: 'Detecte todos os textos visíveis neste bloco de mapa.' },
-    ],
-    response_format: {
-      type: 'text',
-      mime_type: 'application/json',
-      schema,
-    },
-    generation_config: { thinking_level: 'low' },
-    store: false,
-  });
+    const systemInstruction =
+      `Você é um especialista em OCR e análise cartográfica de mapas de RPG (tipo atual: ${rules.rotulo}). ` +
+      'Identifique TODOS os textos, nomes de locais, legendas, títulos, direções cardeais (como "N") e números visíveis. ' +
+      `Foco específico deste tipo de mapa: ${rules.ocrRules} ` +
+      'Regras rigorosas: ' +
+      '1) Retorne o texto EXATAMENTE como está escrito (não traduza nesta etapa). ' +
+      '2) Agrupe palavras do mesmo rótulo em uma única caixa delimitadora; nunca agrupe rótulos distintos. ' +
+      '3) Não invente palavras em cima de hachuras, montanhas ou ondas. ' +
+      '4) Classifique cada rótulo com a categoria cartográfica mais adequada. ' +
+      '5) Use coordenadas normalizadas de 0 a 1000 relativas a este recorte. ' +
+      '6) Estime ângulo (graus), curvatura (-100 a 100) e cor hexadecimal real da tinta.';
 
-  const parsed = JSON.parse(interaction.output_text?.trim() || '{"textos":[]}');
-  return { textos: Array.isArray(parsed.textos) ? parsed.textos : [] };
+    const interaction = await withRetry(() =>
+      ai.interactions.create({
+        model,
+        system_instruction: systemInstruction,
+        input: [
+          { type: 'image', mime_type: mimeType, data: cleanBase64 },
+          { type: 'text', text: 'Detecte todos os textos visíveis neste bloco de mapa.' },
+        ],
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema,
+        },
+        generation_config: { thinking_level: 'low' },
+        store: false,
+      })
+    );
+
+    const parsed = JSON.parse(interaction.output_text?.trim() || '{"textos":[]}');
+    return { textos: Array.isArray(parsed.textos) ? parsed.textos : [] };
+  } catch (err) {
+    throw new Error(formatGeminiError(err));
+  }
 });
 
 ipcMain.handle('desktop:gemini-traduzir', async (_event, body) => {
-  const ai = await createGeminiClient();
-  const model = (body && body.modelo && String(body.modelo).trim()) || DEFAULT_TEXT_MODEL;
-  const itens = Array.isArray(body.itens) ? body.itens : [];
-  if (itens.length === 0) return { traducoes: [] };
+  try {
+    const ai = await createGeminiClient();
+    const model = (body && body.modelo && String(body.modelo).trim()) || DEFAULT_TEXT_MODEL;
+    const { id: tipoMapa, rules } = getMapTypeRules(body && body.tipoMapa);
+    const itens = Array.isArray(body.itens) ? body.itens : [];
+    if (itens.length === 0) return { traducoes: [] };
 
-  const glossario = Array.isArray(body.glossario) ? body.glossario : [];
-  const rules =
-    glossario.length > 0
-      ? glossario
-          .map((g) =>
-            g.manterOriginal
-              ? `- "${g.original}" -> MANTER ORIGINAL`
-              : `- "${g.original}" -> "${g.traducao}"`
-          )
-          .join('\n')
-      : 'Nenhum termo fixo.';
+    const glossario = Array.isArray(body.glossario) ? body.glossario : [];
+    const glossaryRules =
+      glossario.length > 0
+        ? glossario
+            .map((g) =>
+              g.manterOriginal
+                ? `- "${g.original}" -> MANTER ORIGINAL ("${g.original}")`
+                : `- "${g.original}" -> "${g.traducao}"`
+            )
+            .join('\n')
+        : 'Nenhum termo fixo.';
 
-  const schema = {
-    type: 'object',
-    properties: {
-      traducoes: {
-        type: 'array',
-        items: {
-          type: 'object',
-          properties: {
-            id: { type: 'string' },
-            textoTraduzido: { type: 'string' },
+    const schema = {
+      type: 'object',
+      properties: {
+        traducoes: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              textoTraduzido: { type: 'string' },
+            },
+            required: ['id', 'textoTraduzido'],
           },
-          required: ['id', 'textoTraduzido'],
         },
       },
-    },
-    required: ['traducoes'],
-  };
+      required: ['traducoes'],
+    };
 
-  const interaction = await ai.interactions.create({
-    model,
-    system_instruction:
-      'Traduza rótulos de mapas de RPG para português do Brasil seguindo rigorosamente o glossário e preservando maiúsculas/minúsculas.\n\nGlossário:\n' +
-      rules,
-    input: JSON.stringify({ itens }),
-    response_format: {
-      type: 'text',
-      mime_type: 'application/json',
-      schema,
-    },
-    generation_config: { thinking_level: 'low' },
-    store: false,
-  });
+    const systemInstruction =
+      `Você é um tradutor profissional especializado em RPG de mesa e cartografia para português do Brasil (pt-BR). Tipo de mapa: ${rules.rotulo}. ` +
+      'Regras: ' +
+      '1) Aplique RIGOROSAMENTE o glossário fornecido abaixo. Quando um termo estiver marcado como MANTER ORIGINAL, preserve-o intacto. ' +
+      `2) Regras específicas deste mapa: ${rules.translationRules} ` +
+      '3) Números, códigos de sala/hexágono, coordenadas e siglas cardeais únicas (ex: "N") devem ser preservados exatamente. ' +
+      '4) Se o mesmo texto original aparecer mais de uma vez, traduza de forma IDÊNTICA em todas as ocorrências. ' +
+      '5) Respeite o estilo de maiúsculas/minúsculas do texto original. ' +
+      '6) Mantenha as traduções concisas e sem explicações extras. ' +
+      '7) Não altere os IDs fornecidos.\n\n' +
+      `Glossário:\n${glossaryRules}`;
 
-  const parsed = JSON.parse(interaction.output_text?.trim() || '{"traducoes":[]}');
-  return { traducoes: Array.isArray(parsed.traducoes) ? parsed.traducoes : [] };
+    const interaction = await withRetry(() =>
+      ai.interactions.create({
+        model,
+        system_instruction: systemInstruction,
+        input: `Traduza os seguintes rótulos de mapa do inglês para português do Brasil:\n${JSON.stringify({ tipoMapa, itens }, null, 2)}`,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema,
+        },
+        generation_config: { thinking_level: 'low' },
+        store: false,
+      })
+    );
+
+    const parsed = JSON.parse(interaction.output_text?.trim() || '{"traducoes":[]}');
+    return { traducoes: Array.isArray(parsed.traducoes) ? parsed.traducoes : [] };
+  } catch (err) {
+    throw new Error(formatGeminiError(err));
+  }
 });
 
 ipcMain.handle('desktop:gemini-colorir', async (_event, body) => {
-  const ai = await createGeminiClient();
-  const model = (body && body.modelo && String(body.modelo).trim()) || DEFAULT_IMAGE_MODEL;
-  const styleKey = body.estilo && STYLE_PROMPTS[body.estilo] ? body.estilo : 'pergaminho';
-  const aspectRatio = closestAspectRatio(Number(body.largura) || 4, Number(body.altura) || 3);
-  const cleanBase64 = String(body.imagemBase64 || '').replace(
-    /^data:image\/[a-zA-Z+]+;base64,/,
-    ''
-  );
+  try {
+    const ai = await createGeminiClient();
+    const model = (body && body.modelo && String(body.modelo).trim()) || DEFAULT_IMAGE_MODEL;
+    const styleKey = body.estilo && STYLE_PROMPTS[body.estilo] ? body.estilo : 'pergaminho';
+    const { rules } = getMapTypeRules(body && body.tipoMapa);
+    const aspectRatio = closestAspectRatio(Number(body.largura) || 4, Number(body.altura) || 3);
+    const cleanBase64 = String(body.imagemBase64 || '').replace(
+      /^data:image\/[a-zA-Z+]+;base64,/,
+      ''
+    );
 
-  const interaction = await ai.interactions.create({
-    model,
-    input: [
-      { type: 'image', mime_type: body.mimeType || 'image/jpeg', data: cleanBase64 },
-      {
-        type: 'text',
-        text:
-          STYLE_PROMPTS[styleKey] +
-          ' CRITICAL: Do NOT move, erase, add or alter ANY walls, doors, rivers, roads, symbols or borders. Do NOT add text.',
-      },
-    ],
-    response_format: { type: 'image', aspect_ratio: aspectRatio },
-    store: false,
-  });
+    const requestedSize =
+      body.imageSize && VALID_IMAGE_SIZES.has(body.imageSize) ? body.imageSize : '2K';
+    const responseFormat = { type: 'image', aspect_ratio: aspectRatio };
+    if (modelSupportsImageSize(model)) {
+      responseFormat.image_size = requestedSize;
+    }
 
-  const img = interaction.output_image;
-  if (!img || !img.data) {
-    throw new Error('O modelo não retornou uma imagem colorida.');
+    const prompt =
+      `${STYLE_PROMPTS[styleKey]} ` +
+      `MAP TYPE PRESERVATION (${rules.rotulo}): ${rules.preservationRules} ` +
+      SHARED_PROMPTS.commonPreservationTail;
+
+    const interaction = await withRetry(() =>
+      ai.interactions.create({
+        model,
+        input: [
+          { type: 'image', mime_type: body.mimeType || 'image/jpeg', data: cleanBase64 },
+          { type: 'text', text: prompt },
+        ],
+        response_format: responseFormat,
+        store: false,
+      })
+    );
+
+    const img = interaction.output_image;
+    if (!img || !img.data) {
+      throw new Error('O modelo não retornou uma imagem colorida.');
+    }
+    return {
+      imagemBase64: img.data,
+      mimeType: img.mime_type || 'image/png',
+    };
+  } catch (err) {
+    throw new Error(formatGeminiError(err));
   }
-  return {
-    imagemBase64: img.data,
-    mimeType: img.mime_type || 'image/png',
-  };
 });
 
 ipcMain.handle('desktop:gemini-melhorar', async (_event, body) => {
-  const ai = await createGeminiClient();
-  const model = (body && body.modelo && String(body.modelo).trim()) || DEFAULT_IMAGE_MODEL;
-  const aspectRatio = closestAspectRatio(Number(body.largura) || 4, Number(body.altura) || 3);
-  const cleanBase64 = String(body.imagemBase64 || '').replace(
-    /^data:image\/[a-zA-Z+]+;base64,/,
-    ''
-  );
+  try {
+    const ai = await createGeminiClient();
+    const model = (body && body.modelo && String(body.modelo).trim()) || DEFAULT_IMAGE_MODEL;
+    const { rules } = getMapTypeRules(body && body.tipoMapa);
+    const aspectRatio = closestAspectRatio(Number(body.largura) || 4, Number(body.altura) || 3);
+    const cleanBase64 = String(body.imagemBase64 || '').replace(
+      /^data:image\/[a-zA-Z+]+;base64,/,
+      ''
+    );
 
-  const interaction = await ai.interactions.create({
-    model,
-    input: [
-      { type: 'image', mime_type: body.mimeType || 'image/jpeg', data: cleanBase64 },
-      {
-        type: 'text',
-        text: 'Restore and subtly clean this RPG map scan while strictly preserving every wall, door, river, road, symbol, color and framing. Do not invent text.',
-      },
-    ],
-    response_format: { type: 'image', aspect_ratio: aspectRatio },
-    store: false,
-  });
+    const requestedSize =
+      body.imageSize && VALID_IMAGE_SIZES.has(body.imageSize) ? body.imageSize : '2K';
+    const responseFormat = { type: 'image', aspect_ratio: aspectRatio };
+    if (modelSupportsImageSize(model)) {
+      responseFormat.image_size = requestedSize;
+    }
 
-  const img = interaction.output_image;
-  if (!img || !img.data) {
-    throw new Error('O modelo não retornou uma imagem melhorada.');
+    const prompt =
+      'Restore and subtly clean this scanned tabletop RPG map: reduce scan grain and compression artifacts, crisp up existing fine ink linework, and even out minor smudges on the paper while keeping existing colors intact. ' +
+      `MAP TYPE PRESERVATION (${rules.rotulo}): ${rules.preservationRules} ` +
+      SHARED_PROMPTS.commonPreservationTail;
+
+    const interaction = await withRetry(() =>
+      ai.interactions.create({
+        model,
+        input: [
+          { type: 'image', mime_type: body.mimeType || 'image/jpeg', data: cleanBase64 },
+          { type: 'text', text: prompt },
+        ],
+        response_format: responseFormat,
+        store: false,
+      })
+    );
+
+    const img = interaction.output_image;
+    if (!img || !img.data) {
+      throw new Error('O modelo não retornou uma imagem melhorada.');
+    }
+    return {
+      imagemBase64: img.data,
+      mimeType: img.mime_type || 'image/png',
+    };
+  } catch (err) {
+    throw new Error(formatGeminiError(err));
   }
-  return {
-    imagemBase64: img.data,
-    mimeType: img.mime_type || 'image/png',
-  };
 });
 
 // =========================================================================

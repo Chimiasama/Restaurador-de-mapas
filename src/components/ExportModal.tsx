@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Download, X } from 'lucide-react';
 import { renderFogMaskToCanvas } from '../image/fogRenderer';
 import { drawGridOnCanvas } from '../image/gridRenderer';
@@ -47,8 +47,9 @@ const VTT_PRESETS: Array<{
   defaultFormat?: ExportFormat;
 }> = [
   { id: 'personalizado', label: 'Padrão', desc: '1x / 2x' },
-  { id: 'roll20', label: 'Roll20', desc: '70 px/quad.', pxPerCell: 70, defaultFormat: 'jpeg' },
-  { id: 'foundry', label: 'Foundry VTT', desc: '100 px/quad.', pxPerCell: 100, defaultFormat: 'webp' },
+  { id: 'tecido', label: 'Tecido', desc: 'cm · DPI', defaultFormat: 'png' },
+  { id: 'roll20', label: 'Roll20', desc: '70 px/q.', pxPerCell: 70, defaultFormat: 'jpeg' },
+  { id: 'foundry', label: 'Foundry', desc: '100 px/q.', pxPerCell: 100, defaultFormat: 'webp' },
   { id: 'owlbear', label: 'Owlbear', desc: '70 px · WebP', pxPerCell: 70, defaultFormat: 'webp' },
 ];
 
@@ -75,14 +76,48 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const hasPoiLayer = Boolean(poiState.exibirMarcadores && poiState.itens.length > 0);
   const hasFogLayer = Boolean(fogSettings.ativa && fogSettings.formas.length > 0);
 
+  const [enhanceDims, setEnhanceDims] = useState<{ w: number; h: number } | null>(null);
+  useEffect(() => {
+    if (!hasEnhanceLayer || !enhanceBlob) {
+      setEnhanceDims(null);
+      return;
+    }
+    let cancelled = false;
+    createImageBitmap(enhanceBlob)
+      .then((bmp) => {
+        if (!cancelled) setEnhanceDims({ w: bmp.width, h: bmp.height });
+        bmp.close();
+      })
+      .catch(() => {
+        if (!cancelled) setEnhanceDims(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [enhanceBlob, hasEnhanceLayer]);
+
+  // Quando há upscale real aceito, usa as dimensões ampliadas como base 1x da exportação
+  const baseW =
+    hasEnhanceLayer && enhanceDims && enhanceDims.w > doc.largura
+      ? enhanceDims.w
+      : doc.largura;
+  const baseH =
+    hasEnhanceLayer && enhanceDims && enhanceDims.h > doc.altura
+      ? enhanceDims.h
+      : doc.altura;
+
   const [vttPreset, setVttPreset] = useState<ExportVttPreset>('personalizado');
   const [formato, setFormato] = useState<ExportFormat>('png');
   const [escala, setEscala] = useState<ExportScale>(1);
-  const [qualidade, setQualidade] = useState(0.9);
+  const [qualidade, setQualidade] = useState(0.92);
   const [fileName, setFileName] = useState(() => `${doc.nome}_restaurado`);
   const [exportAudience, setExportAudience] = useState<'mestre' | 'jogadores'>(
     fogSettings.modoVisualizacao
   );
+
+  // Opções específicas de impressão em tecido
+  const [fabricWidthCm, setFabricWidthCm] = useState(100);
+  const [fabricBoost, setFabricBoost] = useState(false);
 
   const [includeTranslation, setIncludeTranslation] = useState(hasTranslationLayer);
   const [includeColorize, setIncludeColorize] = useState(hasColorLayer);
@@ -108,21 +143,35 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       const rows = Math.max(1, Math.round(h / presetMeta.pxPerCell));
       return { w, h, scaleX: w / doc.largura, cols, rows };
     }
-    const w = doc.largura * escala;
-    const h = doc.altura * escala;
-    return { w, h, scaleX: escala, cols: null, rows: null };
-  }, [cellSizeRef, doc.altura, doc.largura, escala, presetMeta.pxPerCell]);
+    const mult = vttPreset === 'tecido' ? 1 : escala;
+    const w = Math.min(MAX_CANVAS_SIDE, baseW * mult);
+    const h = Math.min(MAX_CANVAS_SIDE, baseH * mult);
+    return { w, h, scaleX: w / doc.largura, cols: null, rows: null };
+  }, [baseH, baseW, cellSizeRef, doc.altura, doc.largura, escala, presetMeta.pxPerCell, vttPreset]);
+
+  const fabricStats = useMemo(() => {
+    const safeW = Math.max(10, fabricWidthCm);
+    const heightCm = safeW * (outputDims.h / Math.max(1, outputDims.w));
+    const dpiX = outputDims.w / (safeW / 2.54);
+    const dpi = Math.round(dpiX);
+    const nivel: 'otimo' | 'aceitavel' | 'baixo' =
+      dpi >= 200 ? 'otimo' : dpi >= 150 ? 'aceitavel' : 'baixo';
+    return { widthCm: safeW, heightCm, dpi, nivel };
+  }, [fabricWidthCm, outputDims.h, outputDims.w]);
 
   const exceeds2xLimit =
-    doc.largura * 2 > MAX_CANVAS_SIDE ||
-    doc.altura * 2 > MAX_CANVAS_SIDE ||
-    doc.largura * 2 * (doc.altura * 2) > MAX_CANVAS_PIXELS;
+    baseW * 2 > MAX_CANVAS_SIDE ||
+    baseH * 2 > MAX_CANVAS_SIDE ||
+    baseW * 2 * (baseH * 2) > MAX_CANVAS_PIXELS;
 
   const handleSelectPreset = (id: ExportVttPreset) => {
     setVttPreset(id);
     const found = VTT_PRESETS.find((p) => p.id === id);
     if (found?.defaultFormat) {
       setFormato(found.defaultFormat);
+    }
+    if (id === 'tecido') {
+      setEscala(1);
     }
   };
 
@@ -185,7 +234,11 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         }
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = 'high';
+        if (vttPreset === 'tecido' && fabricBoost) {
+          ctx.filter = 'contrast(1.08) saturate(1.12)';
+        }
         ctx.drawImage(baseBitmap, 0, 0, outW, outH);
+        ctx.filter = 'none';
         baseBitmap.close();
 
         // 1. Camada de cor (modo de mesclagem 'color')
@@ -386,12 +439,12 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             />
           </div>
 
-          {/* Presets VTT */}
+          {/* Presets VTT / Impressão */}
           <div className="space-y-1.5">
             <span className="text-xs font-semibold text-[#424854] dark:text-[#AEB7C7] block">
-              Preset VTT
+              Preset de saída
             </span>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
               {VTT_PRESETS.map((preset) => {
                 const active = vttPreset === preset.id;
                 return (
@@ -418,11 +471,70 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             </div>
             <p className="text-[11px] font-mono-tabular text-[#59606E] dark:text-[#8D96A8]">
               Saída: {outputDims.w}×{outputDims.h} px
+              {hasEnhanceLayer && enhanceDims && enhanceDims.w > doc.largura
+                ? ` (upscale real sobre original ${doc.largura}×${doc.altura})`
+                : ''}
               {outputDims.cols && outputDims.rows
                 ? ` (${outputDims.cols}×${outputDims.rows} quadrados na grade atual)`
                 : ''}
             </p>
           </div>
+
+          {vttPreset === 'tecido' && (
+            <div className="p-3.5 rounded-lg border border-[#DCD9D0] dark:border-[#262C38] bg-[#F3F2EE] dark:bg-[#0E1116] space-y-2.5">
+              <div className="flex items-center justify-between gap-3">
+                <label
+                  htmlFor="fabric-width-cm"
+                  className="text-xs font-semibold text-[#2A2F3A] dark:text-[#D5DBE7]"
+                >
+                  Largura física desejada (cm)
+                </label>
+                <input
+                  id="fabric-width-cm"
+                  type="number"
+                  min={20}
+                  max={400}
+                  step={5}
+                  value={fabricWidthCm}
+                  disabled={isExporting}
+                  onChange={(e) => setFabricWidthCm(Number(e.target.value) || 100)}
+                  className="w-24 px-2.5 py-1 rounded text-xs font-mono-tabular text-right bg-[#FAF9F6] dark:bg-[#151921] border border-[#D4D0C5] dark:border-[#262C38] text-[#1C1F26] dark:text-[#ECEFF4]"
+                />
+              </div>
+
+              <div
+                className={`p-2.5 rounded border text-[11px] leading-relaxed ${
+                  fabricStats.nivel === 'otimo'
+                    ? 'border-emerald-300 dark:border-emerald-900/70 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-900 dark:text-emerald-200'
+                    : fabricStats.nivel === 'aceitavel'
+                      ? 'border-amber-300 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200'
+                      : 'border-red-300 dark:border-red-900/70 bg-red-50 dark:bg-red-950/35 text-red-800 dark:text-red-200'
+                }`}
+              >
+                <strong>
+                  {fabricStats.widthCm} × {Math.round(fabricStats.heightCm)} cm → {fabricStats.dpi} DPI efetivo
+                </strong>
+                <span className="block mt-0.5">
+                  {fabricStats.nivel === 'otimo'
+                    ? 'Excelente nitidez para tecido e texto fino.'
+                    : fabricStats.nivel === 'aceitavel'
+                      ? 'Aceitável para tecido de trama aberta; para letras bem pequenas, considere upscale 2x.'
+                      : 'Abaixo de 150 DPI: rode upscale 2x/4x no ComfyUI antes de imprimir para evitar serrilhado.'}
+                </span>
+              </div>
+
+              <label className="flex items-center gap-2 text-xs text-[#2A2F3A] dark:text-[#D5DBE7] cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={fabricBoost}
+                  disabled={isExporting}
+                  onChange={(e) => setFabricBoost(e.target.checked)}
+                  className="accent-[#B8862D] dark:accent-[#D4A14A]"
+                />
+                Compensação leve para tecido (+contraste / +saturação)
+              </label>
+            </div>
+          )}
 
           {/* Formato */}
           <div className="space-y-2">

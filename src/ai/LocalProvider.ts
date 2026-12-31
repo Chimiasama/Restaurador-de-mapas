@@ -210,19 +210,28 @@ export class LocalProvider implements AIProvider {
       }
     }
 
-    // Processamento em blocos com sobreposição para evitar falta de VRAM em placas AMD
-    entrada.onProgress?.(5, 'Dividindo mapa em blocos para economizar memória de vídeo...');
+    // Processamento em blocos com sobreposição para evitar falta de VRAM e eliminar costuras
+    entrada.onProgress?.(5, 'Dividindo mapa em blocos com sobreposição...');
+    const overlapRatio = 0.12;
     const tiles = await sliceImageIntoTiles(entrada.imagem, entrada.largura, entrada.altura, {
       singlePassLimit: maxTile,
       maxTileSize: maxTile,
-      overlapRatio: 0.12,
+      overlapRatio,
     });
 
-    const outCanvas = document.createElement('canvas');
-    outCanvas.width = entrada.largura;
-    outCanvas.height = entrada.altura;
-    const outCtx = outCanvas.getContext('2d');
-    if (!outCtx) throw new Error('Falha ao criar canvas de recomposição.');
+    // Acumuladores criados após o 1º tile para respeitar o fator real de upscale (ex.: 2x / 4x)
+    let outW = 0;
+    let outH = 0;
+    let scaleX = 1;
+    let scaleY = 1;
+    let sumR: Float32Array | null = null;
+    let sumG: Float32Array | null = null;
+    let sumB: Float32Array | null = null;
+    let sumW: Float32Array | null = null;
+
+    const tempCanvas = document.createElement('canvas');
+    const tempCtx = tempCanvas.getContext('2d', { willReadFrequently: true });
+    if (!tempCtx) throw new Error('Falha ao criar canvas auxiliar para mistura de blocos.');
 
     for (let i = 0; i < tiles.length; i++) {
       if (this.cancelRequested) {
@@ -230,7 +239,7 @@ export class LocalProvider implements AIProvider {
       }
       const tile = tiles[i];
       entrada.onProgress?.(
-        10 + Math.round((i / tiles.length) * 82),
+        10 + Math.round((i / tiles.length) * 80),
         `ComfyUI processando bloco ${i + 1} de ${tiles.length}...`
       );
 
@@ -246,20 +255,121 @@ export class LocalProvider implements AIProvider {
 
       const tileBlob = base64ToBlob(res.imagemBase64, res.mimeType || 'image/png');
       const tileBmp = await createImageBitmap(tileBlob);
-      outCtx.imageSmoothingEnabled = true;
-      outCtx.imageSmoothingQuality = 'high';
-      outCtx.drawImage(tileBmp, tile.offsetX, tile.offsetY, tile.width, tile.height);
-      tileBmp.close();
+
+      try {
+        if (!sumR || !sumG || !sumB || !sumW) {
+          // Detecta fator real retornado pelo workflow (1x na colorização, 2x/4x no Real-ESRGAN)
+          scaleX = Math.max(1, Math.round((tileBmp.width / tile.width) * 100) / 100);
+          scaleY = Math.max(1, Math.round((tileBmp.height / tile.height) * 100) / 100);
+          // Normaliza fatores próximos de inteiros (ex.: 3.99 -> 4, 2.01 -> 2)
+          for (const snap of [1, 2, 3, 4]) {
+            if (Math.abs(scaleX - snap) < 0.08) scaleX = snap;
+            if (Math.abs(scaleY - snap) < 0.08) scaleY = snap;
+          }
+          outW = Math.round(entrada.largura * scaleX);
+          outH = Math.round(entrada.altura * scaleY);
+          const totalPixels = outW * outH;
+          if (totalPixels > 220_000_000) {
+            throw new Error(
+              `Saída ampliada (${outW}×${outH} px) excede o limite seguro de memória do aplicativo (220 MP). Reduza o fator de upscale no workflow.`
+            );
+          }
+          sumR = new Float32Array(totalPixels);
+          sumG = new Float32Array(totalPixels);
+          sumB = new Float32Array(totalPixels);
+          sumW = new Float32Array(totalPixels);
+        }
+
+        const dstX = Math.round(tile.offsetX * scaleX);
+        const dstY = Math.round(tile.offsetY * scaleY);
+        const dstW = Math.min(outW - dstX, Math.round(tile.width * scaleX));
+        const dstH = Math.min(outH - dstY, Math.round(tile.height * scaleY));
+        if (dstW <= 0 || dstH <= 0) continue;
+
+        tempCanvas.width = dstW;
+        tempCanvas.height = dstH;
+        tempCtx.clearRect(0, 0, dstW, dstH);
+        tempCtx.imageSmoothingEnabled = true;
+        tempCtx.imageSmoothingQuality = 'high';
+        tempCtx.drawImage(tileBmp, 0, 0, dstW, dstH);
+        const tilePixels = tempCtx.getImageData(0, 0, dstW, dstH).data;
+
+        // Largura da faixa de feathering (somente nas bordas internas que sobrepõem outro bloco)
+        const featherX = Math.max(8, Math.round(dstW * overlapRatio * 0.65));
+        const featherY = Math.max(8, Math.round(dstH * overlapRatio * 0.65));
+
+        for (let ly = 0; ly < dstH; ly++) {
+          let wy = 1;
+          if (!tile.isEdgeYStart && ly < featherY) {
+            wy = 0.5 - 0.5 * Math.cos((Math.PI * (ly + 0.5)) / featherY);
+          } else if (!tile.isEdgeYEnd && ly >= dstH - featherY) {
+            const d = dstH - 1 - ly;
+            wy = 0.5 - 0.5 * Math.cos((Math.PI * (d + 0.5)) / featherY);
+          }
+
+          const gy = dstY + ly;
+          const rowGlobal = gy * outW;
+          const rowLocal = ly * dstW * 4;
+
+          for (let lx = 0; lx < dstW; lx++) {
+            let wx = 1;
+            if (!tile.isEdgeXStart && lx < featherX) {
+              wx = 0.5 - 0.5 * Math.cos((Math.PI * (lx + 0.5)) / featherX);
+            } else if (!tile.isEdgeXEnd && lx >= dstW - featherX) {
+              const d = dstW - 1 - lx;
+              wx = 0.5 - 0.5 * Math.cos((Math.PI * (d + 0.5)) / featherX);
+            }
+
+            const weight = Math.max(0.001, wx * wy);
+            const gIdx = rowGlobal + dstX + lx;
+            const pIdx = rowLocal + lx * 4;
+
+            sumR[gIdx] += tilePixels[pIdx] * weight;
+            sumG[gIdx] += tilePixels[pIdx + 1] * weight;
+            sumB[gIdx] += tilePixels[pIdx + 2] * weight;
+            sumW[gIdx] += weight;
+          }
+        }
+      } finally {
+        tileBmp.close();
+      }
     }
 
-    entrada.onProgress?.(96, 'Unindo blocos processados...');
+    if (!sumR || !sumG || !sumB || !sumW || outW === 0 || outH === 0) {
+      throw new Error('Nenhum bloco retornado pelo ComfyUI.');
+    }
+
+    entrada.onProgress?.(94, `Unindo blocos com suavização (${outW}×${outH} px)...`);
+    const outCanvas = document.createElement('canvas');
+    outCanvas.width = outW;
+    outCanvas.height = outH;
+    const outCtx = outCanvas.getContext('2d');
+    if (!outCtx) throw new Error('Falha ao criar canvas de recomposição.');
+
+    const outImg = outCtx.createImageData(outW, outH);
+    const outData = outImg.data;
+    const totalPixels = outW * outH;
+    for (let p = 0; p < totalPixels; p++) {
+      const w = sumW[p];
+      const di = p * 4;
+      if (w > 0) {
+        outData[di] = Math.round(sumR[p] / w);
+        outData[di + 1] = Math.round(sumG[p] / w);
+        outData[di + 2] = Math.round(sumB[p] / w);
+        outData[di + 3] = 255;
+      } else {
+        outData[di + 3] = 255;
+      }
+    }
+    outCtx.putImageData(outImg, 0, 0);
+
     const finalBlob = await new Promise<Blob>((resolve, reject) => {
       outCanvas.toBlob(
         (b) => (b ? resolve(b) : reject(new Error('Falha ao gerar imagem final dos blocos.'))),
         'image/png'
       );
     });
-    entrada.onProgress?.(100, 'Processamento em blocos concluído no ComfyUI.');
+    entrada.onProgress?.(100, `Processamento concluído (${outW}×${outH} px).`);
     return finalBlob;
   }
 

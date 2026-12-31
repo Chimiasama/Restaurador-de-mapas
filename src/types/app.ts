@@ -13,6 +13,34 @@ export type ColorizeStyleId =
   | 'deserto'
   | 'vulcao';
 
+export type MapTypeId =
+  | 'mundo'
+  | 'geopolitico'
+  | 'cidade'
+  | 'dungeon'
+  | 'hexcrawl';
+
+export type LabelCategory =
+  | 'oceano'
+  | 'mar'
+  | 'baia'
+  | 'rio'
+  | 'lago'
+  | 'montanha'
+  | 'floresta'
+  | 'deserto'
+  | 'pantano'
+  | 'regiao'
+  | 'reino'
+  | 'cidade'
+  | 'estrada'
+  | 'legenda'
+  | 'bussola'
+  | 'numero'
+  | 'outro';
+
+export type GeminiImageSize = '1K' | '2K' | '4K';
+
 export type AIOperationName =
   | 'detectarTexto'
   | 'traduzir'
@@ -32,6 +60,8 @@ export interface AppSettings {
   theme: ThemeMode;
   geminiApiKey: string;
   geminiModels: GeminiModelsConfig;
+  geminiImageSize: GeminiImageSize;
+  defaultMapType: MapTypeId;
 }
 
 export interface ImageAdjustments {
@@ -61,6 +91,8 @@ export interface TranslationItem {
   id: string;
   textoOriginal: string;
   textoTraduzido: string;
+  /** Categoria cartográfica detectada (opcional p/ compatibilidade com projetos antigos) */
+  categoria?: LabelCategory;
   /** Caixa delimitadora em pixels absolutos da imagem original */
   x: number;
   y: number;
@@ -106,6 +138,8 @@ export interface SavedTranslationState {
   pinceis: ManualBrushStroke[];
   exibirTextoTraduzido: boolean;
   exibirLimpezaFundo: boolean;
+  tipoMapa?: MapTypeId;
+  glossarioProjeto?: GlossaryEntry[];
 }
 
 export type GridType = 'quadrado' | 'hex-plano' | 'hex-pontudo';
@@ -274,6 +308,12 @@ export interface SavedAlignmentSummary {
   alturaRecebida: number;
   desalinhado: boolean;
   mensagemAviso: string | null;
+  piorCelula?: {
+    linha: number;
+    coluna: number;
+    correlacao: number;
+  };
+  quadrantesDivergentes?: number;
 }
 
 export interface SavedColorizeState {
@@ -327,7 +367,7 @@ export interface ProjectSummary {
 
 export type ExportFormat = 'png' | 'jpeg' | 'webp';
 export type ExportScale = 1 | 2;
-export type ExportVttPreset = 'personalizado' | 'roll20' | 'foundry' | 'owlbear';
+export type ExportVttPreset = 'personalizado' | 'tecido' | 'roll20' | 'foundry' | 'owlbear';
 
 export interface ExportOptions {
   formato: ExportFormat;

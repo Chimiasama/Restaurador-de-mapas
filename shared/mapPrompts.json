@@ -1,0 +1,70 @@
+{
+  "version": "1.0.0",
+  "defaultMapType": "mundo",
+  "mapTypes": {
+    "mundo": {
+      "rotulo": "Mapa de Mundo / Regional",
+      "descricao": "Continentes, reinos, mares, rios, serras, florestas e estradas.",
+      "ocrRules": "Priorize nomes de continentes, oceanos, mares, baías, rios, lagos, cordilheiras, florestas, desertos, pântanos, regiões, reinos, cidades, vilas, estradas, escalas e rosa dos ventos. Mantenha rótulos curvados e multi-linha pertencentes ao mesmo lugar agrupados em uma única entrada (ex: \"SEA OF SORROWS\", \"WHISPERING WOODS\").",
+      "translationRules": "Traduza termos geográficos genéricos naturalmente para pt-BR (ex: \"Green River\" -> \"Rio Verde\", \"Sea of Sorrows\" -> \"Mar das Dores\", \"Bay\" -> \"Baía\", \"Mount/Mt.\" -> \"Monte\", \"Range/Peaks\" -> \"Cordilheira/Picos\", \"Marsh/Swamp\" -> \"Pântano\", \"Forest/Woods\" -> \"Floresta/Bosque\", \"King's Highway\" -> \"Estrada Real\"). Preserve nomes próprios fictícios intraduzíveis quando não estiverem no glossário.",
+      "preservationRules": "Preserve rigorosamente a linha costeira, ilhas, cursos e afluentes de rios, lagos, cadeias de montanhas, manchas de floresta, estradas, fronteiras, rosa dos ventos, escalas e bordas ornamentais. NUNCA substitua montanha por lago, floresta por deserto ou ilha por água aberta."
+    },
+    "geopolitico": {
+      "rotulo": "Mapa Geopolítico",
+      "descricao": "Fronteiras, províncias, impérios, rotas comerciais e capitais.",
+      "ocrRules": "Identifique nomes de reinos, impérios, províncias, ducados, capitais, cidades, fortalezas, rotas comerciais, legendas de cores e siglas.",
+      "translationRules": "Use nomenclatura política/medieval consistente em pt-BR (ex: \"Kingdom of\" -> \"Reino de\", \"Empire\" -> \"Império\", \"Duchy\" -> \"Ducado\", \"Barony\" -> \"Baronia\", \"Province\" -> \"Província\", \"Border\" -> \"Fronteira\"). Preserve brasões, datas e siglas numéricas.",
+      "preservationRules": "Preserve todas as linhas de fronteira, divisões de territórios, brasões, estradas, ícones de capitais, legendas e hachuras políticas. Não misture nem apague fronteiras existentes."
+    },
+    "cidade": {
+      "rotulo": "Cidade / Vila",
+      "descricao": "Quarteirões, muralhas, portões, pontes, praças e distritos.",
+      "ocrRules": "Identifique nomes de distritos, portões, muralhas, praças, pontes, docas, templos, tavernas e números de referência de legenda.",
+      "translationRules": "Traduza logradouros e distritos naturalmente (ex: \"Market Square\" -> \"Praça do Mercado\", \"Old Quarter\" -> \"Bairro Antigo\", \"Harbor/Docks\" -> \"Porto/Docas\", \"Gate\" -> \"Portão\", \"Bridge\" -> \"Ponte\", \"Keep\" -> \"Fortaleza\"). Preserve números de prédios.",
+      "preservationRules": "Preserve exatamente cada rua, quarteirão, telhado, muralha, torre, ponte, cais, árvore urbana e número de referência. Não invente nem remova construções."
+    },
+    "dungeon": {
+      "rotulo": "Masmorra / Aventura Tática",
+      "descricao": "Salas numeradas, corredores, portas, passagens secretas e grid.",
+      "ocrRules": "Identifique todos os números de salas (ex: \"1\", \"12A\"), letras de nível, legendas, direções cardeais (\"N\"), textos de armadilhas/notas e títulos.",
+      "translationRules": "Mantenha números de salas, códigos (ex: \"1A\", \"B2\") e sigla \"N\" intactos. Traduza títulos e termos de masmorra (ex: \"Vault\" -> \"Câmara\", \"Crypt\" -> \"Cripta\", \"Hall\" -> \"Salão\", \"Secret Door\" -> \"Porta Secreta\", \"Stairs Down\" -> \"Escada para baixo\").",
+      "preservationRules": "Preserve rigorosamente cada parede, porta, porta secreta, escada, pilar, armadilha, grade tática, rio subterrâneo e símbolo. Não mova, feche nem abra passagens."
+    },
+    "hexcrawl": {
+      "rotulo": "Hexcrawl / Viagem",
+      "descricao": "Mapas hexagonais com códigos de célula e terrenos por hex.",
+      "ocrRules": "Identifique códigos numéricos de hexágono (ex: \"0101\", \"0412\"), nomes de regiões, marcos, rotas, escalas e legendas.",
+      "translationRules": "Mantenha códigos numéricos de hexágono exatamente iguais. Traduza nomes de terrenos e locais conforme o glossário e regras de mapas de mundos.",
+      "preservationRules": "Preserve exatamente todas as linhas hexagonais, o tipo de terreno de cada hexágono, ícones de pontos de interesse e códigos."
+    }
+  },
+  "labelCategories": {
+    "oceano": { "rotulo": "Oceano", "fonte": "garamond", "espacamento": 0.22, "maiusculas": true, "negrito": false },
+    "mar": { "rotulo": "Mar", "fonte": "garamond", "espacamento": 0.16, "maiusculas": true, "negrito": false },
+    "baia": { "rotulo": "Baía / Golfo", "fonte": "garamond", "espacamento": 0.1, "maiusculas": false, "negrito": false },
+    "rio": { "rotulo": "Rio", "fonte": "garamond", "espacamento": 0.06, "maiusculas": false, "negrito": false },
+    "lago": { "rotulo": "Lago", "fonte": "garamond", "espacamento": 0.06, "maiusculas": false, "negrito": false },
+    "montanha": { "rotulo": "Montanha / Serra", "fonte": "cinzel", "espacamento": 0.12, "maiusculas": true, "negrito": true },
+    "floresta": { "rotulo": "Floresta / Bosque", "fonte": "im-fell", "espacamento": 0.06, "maiusculas": false, "negrito": false },
+    "deserto": { "rotulo": "Deserto", "fonte": "cinzel", "espacamento": 0.14, "maiusculas": true, "negrito": false },
+    "pantano": { "rotulo": "Pântano", "fonte": "im-fell", "espacamento": 0.05, "maiusculas": false, "negrito": false },
+    "regiao": { "rotulo": "Região / Continente", "fonte": "cinzel", "espacamento": 0.18, "maiusculas": true, "negrito": true },
+    "reino": { "rotulo": "Reino / Império", "fonte": "cinzel", "espacamento": 0.14, "maiusculas": true, "negrito": true },
+    "cidade": { "rotulo": "Cidade / Vila", "fonte": "medieval", "espacamento": 0.02, "maiusculas": false, "negrito": true },
+    "estrada": { "rotulo": "Estrada / Rota", "fonte": "fraunces", "espacamento": 0.05, "maiusculas": false, "negrito": false },
+    "legenda": { "rotulo": "Legenda / Escala", "fonte": "dm-sans", "espacamento": 0.02, "maiusculas": false, "negrito": false },
+    "bussola": { "rotulo": "Bússola", "fonte": "cinzel", "espacamento": 0.02, "maiusculas": true, "negrito": true },
+    "numero": { "rotulo": "Número / Código", "fonte": "dm-sans", "espacamento": 0.0, "maiusculas": false, "negrito": true },
+    "outro": { "rotulo": "Outro", "fonte": "cinzel", "espacamento": 0.02, "maiusculas": false, "negrito": false }
+  },
+  "stylePrompts": {
+    "pergaminho": "Colorize strictly in a warm classic antique parchment cartography palette: aged ivory and soft ochre paper, muted forest sage greens for trees, dusty slate-blue for rivers and seas, gentle warm sepia-brown for mountains and roads, subtle sandstone tones for castles and villages.",
+    "aquarela": "Colorize strictly in delicate hand-painted watercolor washes: soft translucent cerulean blues for water, pale moss and olive greens for forests, gentle misty grey-violet and taupe for mountains, light creamy paper background, subtle organic pigment bleeding while keeping every line crisp.",
+    "realista": "Colorize strictly in grounded naturalistic satellite-inspired tabletop cartography colors: deep realistic ocean and river blues, varied pine and woodland greens, rocky grey-brown alpine mountain slopes with faint ridges, earthy dirt roads, subdued stone roofs.",
+    "masmorra": "Colorize strictly in atmospheric dark fantasy dungeon colors: cool charcoal-slate stone floors, weathered damp grey-blue walls, subtle torchlight amber warmth only near key chambers or entrances, deep moody shadows along outer borders.",
+    "neve": "Colorize strictly in a crisp winter frost cartography palette: pale glacial white and ice-blue terrain, frosty silver-grey mountains, muted evergreen pines dusted with snow, deep wintry slate-blue water and rivers.",
+    "deserto": "Colorize strictly in an arid desert cartography palette: sunlit golden dunes and warm ochre sands, terracotta and sandstone mesas and mountains, faint dry sage brush, deep oasis teal for any rivers or water.",
+    "vulcao": "Colorize strictly in a volcanic ashlands cartography palette: dark basalt charcoal and soot-grey terrain, muted smoky umber mountains, restrained ember-amber and crimson accents only inside craters, fissures, or molten zones, ash-tinted dark waters."
+  },
+  "commonPreservationTail": "CRITICAL PRESERVATION RULES: Keep the exact same composition, framing, aspect ratio, scale, and pixel alignment. DO NOT move, erase, add, redraw, or reshape ANY walls, doors, rivers, lakes, coastlines, islands, mountains, forests, deserts, roads, borders, buildings, compass rose, scales, or symbols. DO NOT add, rewrite, or invent any text, letters, numbers, or labels. Keep every existing ink line in its exact position."
+}

@@ -1,13 +1,19 @@
-import { DEFAULT_GEMINI_MODELS } from '../config/geminiConfig';
-import type { AppSettings } from '../types/app';
+import { DEFAULT_GEMINI_IMAGE_SIZE, DEFAULT_GEMINI_MODELS } from '../config/geminiConfig';
+import { DEFAULT_MAP_TYPE } from '../config/mapPrompts';
+import type { AppSettings, GeminiImageSize, MapTypeId } from '../types/app';
 
 const STORAGE_KEY = 'restaurador_mapas_settings_v1';
+
+const VALID_IMAGE_SIZES: GeminiImageSize[] = ['1K', '2K', '4K'];
+const VALID_MAP_TYPES: MapTypeId[] = ['mundo', 'geopolitico', 'cidade', 'dungeon', 'hexcrawl'];
 
 export function getDefaultSettings(): AppSettings {
   return {
     theme: 'dark',
     geminiApiKey: '',
     geminiModels: { ...DEFAULT_GEMINI_MODELS },
+    geminiImageSize: DEFAULT_GEMINI_IMAGE_SIZE,
+    defaultMapType: DEFAULT_MAP_TYPE,
   };
 }
 
@@ -19,6 +25,14 @@ export function loadSettings(): AppSettings {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return defaults;
     const parsed = JSON.parse(raw) as Partial<AppSettings>;
+
+    const imageSize = VALID_IMAGE_SIZES.includes(parsed.geminiImageSize as GeminiImageSize)
+      ? (parsed.geminiImageSize as GeminiImageSize)
+      : defaults.geminiImageSize;
+
+    const mapType = VALID_MAP_TYPES.includes(parsed.defaultMapType as MapTypeId)
+      ? (parsed.defaultMapType as MapTypeId)
+      : defaults.defaultMapType;
 
     return {
       theme: parsed.theme === 'light' ? 'light' : 'dark',
@@ -45,6 +59,8 @@ export function loadSettings(): AppSettings {
             ? parsed.geminiModels.colorir
             : defaults.geminiModels.colorir,
       },
+      geminiImageSize: imageSize,
+      defaultMapType: mapType,
     };
   } catch {
     return defaults;

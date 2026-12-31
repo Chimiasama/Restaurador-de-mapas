@@ -10,17 +10,59 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
 const DEFAULT_MODEL = 'gemini-helium';
+const DEFAULT_IMAGE_MODEL = 'gemini-nano-banana-3';
+
+interface MapTypeRules {
+  rotulo: string;
+  descricao: string;
+  ocrRules: string;
+  translationRules: string;
+  preservationRules: string;
+}
+
+interface SharedMapPrompts {
+  defaultMapType: string;
+  mapTypes: Record<string, MapTypeRules>;
+  labelCategories: Record<string, { rotulo: string }>;
+  stylePrompts: Record<string, string>;
+  commonPreservationTail: string;
+}
+
+const SHARED_PROMPTS: SharedMapPrompts = JSON.parse(
+  fs.readFileSync(path.resolve(__dirname, 'shared', 'mapPrompts.json'), 'utf-8')
+);
+
+const LABEL_CATEGORY_KEYS = Object.keys(SHARED_PROMPTS.labelCategories);
+const VALID_IMAGE_SIZES = new Set(['1K', '2K', '4K']);
+
+function getMapTypeRules(tipoMapa?: string): { id: string; rules: MapTypeRules } {
+  const key =
+    tipoMapa && tipoMapa in SHARED_PROMPTS.mapTypes
+      ? tipoMapa
+      : SHARED_PROMPTS.defaultMapType;
+  return { id: key, rules: SHARED_PROMPTS.mapTypes[key] };
+}
+
+function modelSupportsImageSize(modelId: string): boolean {
+  const m = (modelId || '').trim().toLowerCase();
+  if (!m || m.includes('flash-lite-image')) return false;
+  return (
+    m.includes('nano-banana-3') ||
+    m.includes('nano-banana-2.1') ||
+    m.includes('3-pro-image')
+  );
+}
 
 function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
     throw new Error(
-      'Chave da API do Gemini não configurada no servidor. Configure GEMINI_API_KEY em Settings > Secrets.'
+      'Chave da API do Gemini não configurada no servidor. Configure GEMINI_API_KEY no arquivo .env local ou em Settings > Secrets.'
     );
   }
   return new GoogleGenAI({
     apiKey,
-    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    httpOptions: { headers: { 'User-Agent': 'restaurador-mapas-rpg-web' } },
   });
 }
 
@@ -31,18 +73,33 @@ function getUpstreamErrorInfo(err: unknown): { status: number; message: string }
   if (rawMessage.includes('GEMINI_API_KEY') || rawMessage.includes('Secrets')) {
     return { status: 503, message: rawMessage };
   }
-  if (rawMessage.includes('API_KEY_INVALID') || rawMessage.includes('PERMISSION_DENIED')) {
+  if (
+    rawMessage.includes('API_KEY_INVALID') ||
+    rawMessage.includes('PERMISSION_DENIED') ||
+    rawMessage.includes('401') ||
+    rawMessage.includes('403')
+  ) {
     return {
       status: 403,
       message:
-        'A chave da API do Gemini foi recusada. Verifique a chave configurada em Settings > Secrets.',
+        'A chave da API do Gemini foi recusada. Verifique se ela está correta e ativa em aistudio.google.com/apikey.',
+    };
+  }
+  if (
+    rawMessage.toLowerCase().includes('billing') ||
+    rawMessage.toLowerCase().includes('payment')
+  ) {
+    return {
+      status: 402,
+      message:
+        'Este modelo exige faturamento (billing) ativo na sua conta do Google AI Studio. Ative em aistudio.google.com/apikey ou use o provedor local (ComfyUI).',
     };
   }
   if (rawMessage.includes('RESOURCE_EXHAUSTED') || rawMessage.includes('429')) {
     return {
       status: 429,
       message:
-        'Limite de requisições do Gemini atingido temporariamente (429). Aguarde alguns instantes e tente novamente.',
+        'Limite de requisições ou cota do Gemini atingido temporariamente (429). Aguarde alguns instantes e tente novamente.',
     };
   }
   if (rawMessage.includes('NOT_FOUND') || rawMessage.includes('404')) {
@@ -73,32 +130,64 @@ async function withRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
       if (!isRetryable || attempt === maxRetries) {
         throw err;
       }
-      await new Promise((resolve) => setTimeout(resolve, 600 * (attempt + 1)));
+      await new Promise((resolve) => setTimeout(resolve, 650 * (attempt + 1)));
     }
   }
   throw lastError;
 }
 
 const app = express();
-app.use(express.json({ limit: '25mb' }));
+app.use(express.json({ limit: '40mb' }));
 
 // Status de configuração no servidor (não expõe nenhum segredo)
 app.get('/api/gemini/status', (_req: Request, res: Response) => {
   res.json({
     configurado: Boolean(process.env.GEMINI_API_KEY),
     modeloPadrao: DEFAULT_MODEL,
+    modeloImagemPadrao: DEFAULT_IMAGE_MODEL,
   });
+});
+
+// 0. Testar chave da API do Gemini com chamada mínima
+app.post('/api/gemini/testar-chave', async (req: Request, res: Response) => {
+  try {
+    const model =
+      typeof req.body?.modelo === 'string' && req.body.modelo.trim()
+        ? req.body.modelo.trim()
+        : DEFAULT_MODEL;
+    const ai = getGeminiClient();
+    const interaction = await withRetry(
+      () =>
+        ai.interactions.create({
+          model,
+          input: 'Responda apenas com a palavra: OK',
+          generation_config: { thinking_level: 'minimal' },
+          store: false,
+        }),
+      1
+    );
+    const reply = (interaction.output_text || '').trim().slice(0, 60);
+    res.json({
+      ok: true,
+      modeloTestado: model,
+      mensagem: `Chave válida! Modelo "${model}" respondeu corretamente${reply ? ` ("${reply}")` : ''}.`,
+    });
+  } catch (err) {
+    const info = getUpstreamErrorInfo(err);
+    res.status(info.status).json({ ok: false, error: info.message });
+  }
 });
 
 interface DetectTileRequestBody {
   imagemBase64?: string;
   mimeType?: string;
   modelo?: string;
+  tipoMapa?: string;
   larguraTile?: number;
   alturaTile?: number;
 }
 
-// 1. Detectar textos de um bloco (tile) do mapa em JSON estruturado
+// 1. Detectar textos de um bloco (tile) do mapa em JSON estruturado com categoria cartográfica
 app.post('/api/gemini/detectar-texto', async (req: Request, res: Response) => {
   try {
     const body = req.body as DetectTileRequestBody;
@@ -112,6 +201,7 @@ app.post('/api/gemini/detectar-texto', async (req: Request, res: Response) => {
         ? body.mimeType
         : 'image/jpeg';
     const model = body.modelo?.trim() || DEFAULT_MODEL;
+    const { id: tipoMapa, rules } = getMapTypeRules(body.tipoMapa);
     const cleanBase64 = body.imagemBase64.replace(/^data:image\/[a-zA-Z+]+;base64,/, '');
 
     const ai = getGeminiClient();
@@ -129,6 +219,11 @@ app.post('/api/gemini/detectar-texto', async (req: Request, res: Response) => {
                 type: 'string',
                 description:
                   'Texto exato exatamente como aparece escrito no mapa. Mantenha rótulos multi-linha juntos quando formarem um único nome de local (ex: "SEA OF SORROWS").',
+              },
+              categoria: {
+                type: 'string',
+                enum: LABEL_CATEGORY_KEYS,
+                description: 'Categoria cartográfica provável deste rótulo.',
               },
               x: {
                 type: 'number',
@@ -175,7 +270,7 @@ app.post('/api/gemini/detectar-texto', async (req: Request, res: Response) => {
                 description: 'Verdadeiro se o texto estiver todo em letras maiúsculas.',
               },
             },
-            required: ['texto', 'x', 'y', 'largura', 'altura', 'angulo', 'tamanho', 'cor'],
+            required: ['texto', 'categoria', 'x', 'y', 'largura', 'altura', 'angulo', 'tamanho', 'cor'],
           },
         },
       },
@@ -183,14 +278,16 @@ app.post('/api/gemini/detectar-texto', async (req: Request, res: Response) => {
     };
 
     const systemInstruction =
-      'Você é um especialista em OCR e análise cartográfica de mapas de RPG (mundos, reinos, cidades e dungeons). ' +
+      `Você é um especialista em OCR e análise cartográfica de mapas de RPG (tipo atual: ${rules.rotulo}). ` +
       'Identifique TODOS os textos, nomes de locais, legendas, títulos, direções cardeais (como "N") e números visíveis. ' +
+      `Foco específico deste tipo de mapa: ${rules.ocrRules} ` +
       'Regras rigorosas: ' +
       '1) Retorne o texto EXATAMENTE como está escrito (não traduza nesta etapa). ' +
-      '2) Agrupe palavras que pertençam claramente ao mesmo rótulo/título em uma única caixa delimitadora precisa (ex: "KING\'S HIGHWAY", "DUNGEON: SHADOWFANG KEEP" ou "WHISPERING PINE FOREST"). ' +
-      '3) Não invente palavras inexistentes; reporte apenas letras e números reais desenhados no mapa. ' +
-      '4) Use coordenadas normalizadas de 0 a 1000 relativas à largura e altura deste recorte. ' +
-      '5) Estime com cuidado ângulo (em graus, positivo no sentido horário), curvatura (-100 a 100) e cor hexadecimal real da tinta.';
+      '2) Agrupe palavras que pertençam claramente ao mesmo rótulo/título em uma única caixa delimitadora precisa; nunca agrupe rótulos de lugares distintos. ' +
+      '3) Não invente palavras inexistentes em cima de hachuras, montanhas ou ondas; reporte apenas letras e números reais desenhados no mapa. ' +
+      '4) Classifique cada rótulo com a categoria cartográfica mais adequada. ' +
+      '5) Use coordenadas normalizadas de 0 a 1000 relativas à largura e altura deste recorte. ' +
+      '6) Estime com cuidado ângulo (em graus, positivo no sentido horário), curvatura (-100 a 100) e cor hexadecimal real da tinta.';
 
     const interaction = await withRetry(() =>
       ai.interactions.create({
@@ -231,7 +328,7 @@ app.post('/api/gemini/detectar-texto', async (req: Request, res: Response) => {
     }
 
     const textos = Array.isArray(parsed.textos) ? parsed.textos : [];
-    res.json({ textos, modeloUsado: model });
+    res.json({ textos, modeloUsado: model, tipoMapa });
   } catch (err) {
     const info = getUpstreamErrorInfo(err);
     res.status(info.status).json({ error: info.message });
@@ -245,12 +342,13 @@ interface GlossaryEntryPayload {
 }
 
 interface TranslateRequestBody {
-  itens?: Array<{ id: string; texto: string }>;
+  itens?: Array<{ id: string; texto: string; categoria?: string }>;
   glossario?: GlossaryEntryPayload[];
+  tipoMapa?: string;
   modelo?: string;
 }
 
-// 2. Traduzir textos detectados para português do Brasil respeitando o glossário
+// 2. Traduzir textos detectados para português do Brasil respeitando o glossário e tipo de mapa
 app.post('/api/gemini/traduzir', async (req: Request, res: Response) => {
   try {
     const body = req.body as TranslateRequestBody;
@@ -262,6 +360,7 @@ app.post('/api/gemini/traduzir', async (req: Request, res: Response) => {
 
     const glossario = Array.isArray(body?.glossario) ? body.glossario : [];
     const model = body.modelo?.trim() || DEFAULT_MODEL;
+    const { id: tipoMapa, rules } = getMapTypeRules(body.tipoMapa);
     const ai = getGeminiClient();
 
     const schema = {
@@ -276,7 +375,7 @@ app.post('/api/gemini/traduzir', async (req: Request, res: Response) => {
               textoTraduzido: {
                 type: 'string',
                 description:
-                  'Tradução natural para português do Brasil respeitando o glossário e mantendo caixa semelhante à original.',
+                  'Tradução natural para português do Brasil respeitando o glossário, a categoria geográfica e mantendo caixa semelhante à original.',
               },
             },
             required: ['id', 'textoTraduzido'],
@@ -298,22 +397,24 @@ app.post('/api/gemini/traduzir', async (req: Request, res: Response) => {
         : 'Nenhum termo fixo informado.';
 
     const systemInstruction =
-      'Você é um tradutor profissional especializado em RPG de mesa (D&D, fantasia medieval e cartografia) para português do Brasil (pt-BR). ' +
+      `Você é um tradutor profissional especializado em RPG de mesa e cartografia histórica/fantástica para português do Brasil (pt-BR). Tipo de mapa: ${rules.rotulo}. ` +
       'Regras: ' +
       '1) Aplique RIGOROSAMENTE o glossário fornecido abaixo. Quando um termo estiver marcado como MANTER ORIGINAL, preserve-o intacto. ' +
-      '2) Números de sala, coordenadas, siglas cardeais únicas (ex: "N" para Norte — mantenha "N") e códigos numéricos devem ser preservados. ' +
-      '3) Respeite o estilo de maiúsculas/minúsculas do texto original (ex: se está tudo em MAIÚSCULAS, traduza em MAIÚSCULAS). ' +
-      '4) Mantenha as traduções concisas para caberem bem no espaço visual do mapa. ' +
-      '5) Não altere os IDs fornecidos.\n\n' +
+      `2) Regras específicas deste mapa: ${rules.translationRules} ` +
+      '3) Números, códigos de sala/hexágono, coordenadas e siglas cardeais únicas (ex: "N" para Norte — mantenha "N") devem ser preservados exatamente. ' +
+      '4) Se o mesmo texto original aparecer mais de uma vez na lista, traduza de forma IDÊNTICA em todas as ocorrências. ' +
+      '5) Respeite o estilo de maiúsculas/minúsculas do texto original (ex: se está tudo em MAIÚSCULAS, traduza em MAIÚSCULAS). ' +
+      '6) Mantenha as traduções concisas e sem explicações extras para caberem no espaço visual do mapa. ' +
+      '7) Não altere os IDs fornecidos.\n\n' +
       `Glossário:\n${glossaryRules}`;
 
-    const promptPayload = JSON.stringify({ itens }, null, 2);
+    const promptPayload = JSON.stringify({ tipoMapa, itens }, null, 2);
 
     const interaction = await withRetry(() =>
       ai.interactions.create({
         model,
         system_instruction: systemInstruction,
-        input: `Traduza os seguintes rótulos de mapa do inglês para português do Brasil:\n${promptPayload}`,
+        input: `Traduza os seguintes rótulos de mapa do inglês para português do Brasil (considere a categoria de cada rótulo):\n${promptPayload}`,
         response_format: {
           type: 'text',
           mime_type: 'application/json',
@@ -338,7 +439,7 @@ app.post('/api/gemini/traduzir', async (req: Request, res: Response) => {
     }
 
     const traducoes = Array.isArray(parsed.traducoes) ? parsed.traducoes : [];
-    res.json({ traducoes, modeloUsado: model });
+    res.json({ traducoes, modeloUsado: model, tipoMapa });
   } catch (err) {
     const info = getUpstreamErrorInfo(err);
     res.status(info.status).json({ error: info.message });
@@ -373,33 +474,18 @@ function closestAspectRatio(width: number, height: number): string {
   return best.label;
 }
 
-const STYLE_PROMPTS: Record<string, string> = {
-  pergaminho:
-    'Colorize strictly in a warm classic antique parchment cartography palette: aged ivory and soft ochre paper, muted forest sage greens for trees, dusty slate-blue for rivers and seas, gentle warm sepia-brown for mountains and roads, subtle sandstone tones for castles and villages.',
-  aquarela:
-    'Colorize strictly in delicate hand-painted watercolor washes: soft translucent cerulean blues for water, pale moss and olive greens for forests, gentle misty grey-violet and taupe for mountains, light creamy paper background, subtle organic pigment bleeding while keeping every line crisp.',
-  realista:
-    'Colorize strictly in grounded naturalistic satellite-inspired tabletop cartography colors: deep realistic ocean and river blues, varied pine and woodland greens, rocky grey-brown alpine mountain slopes with faint ridges, earthy dirt roads, subdued stone roofs.',
-  masmorra:
-    'Colorize strictly in atmospheric dark fantasy dungeon colors: cool charcoal-slate stone floors, weathered damp grey-blue walls, subtle torchlight amber warmth only near key chambers or entrances, deep moody shadows along outer borders.',
-  neve:
-    'Colorize strictly in a crisp winter frost cartography palette: pale glacial white and ice-blue terrain, frosty silver-grey mountains, muted evergreen pines dusted with snow, deep wintry slate-blue water and rivers.',
-  deserto:
-    'Colorize strictly in an arid desert cartography palette: sunlit golden dunes and warm ochre sands, terracotta and sandstone mesas and mountains, faint dry sage brush, deep oasis teal for any rivers or water.',
-  vulcao:
-    'Colorize strictly in a volcanic ashlands cartography palette: dark basalt charcoal and soot-grey terrain, muted smoky umber mountains, restrained ember-amber and crimson accents only inside craters, fissures, or molten zones, ash-tinted dark waters.',
-};
-
 interface ColorizeRequestBody {
   imagemBase64?: string;
   mimeType?: string;
   estilo?: string;
+  tipoMapa?: string;
+  imageSize?: string;
   largura?: number;
   altura?: number;
   modelo?: string;
 }
 
-// 3. Colorir mapa sem alterar desenho/geometria (preservando paredes, portas, rios, estradas e símbolos)
+// 3. Colorir mapa sem alterar desenho/geometria (preservando costas, rios, montanhas, paredes e símbolos)
 app.post('/api/gemini/colorir', async (req: Request, res: Response) => {
   try {
     const body = req.body as ColorizeRequestBody;
@@ -412,17 +498,30 @@ app.post('/api/gemini/colorir', async (req: Request, res: Response) => {
       body.mimeType === 'image/png' || body.mimeType === 'image/webp'
         ? body.mimeType
         : 'image/jpeg';
-    const styleKey = body.estilo && STYLE_PROMPTS[body.estilo] ? body.estilo : 'pergaminho';
-    const model = body.modelo?.trim() || 'gemini-3.1-flash-lite-image';
+    const styleKey =
+      body.estilo && body.estilo in SHARED_PROMPTS.stylePrompts
+        ? body.estilo
+        : 'pergaminho';
+    const { rules } = getMapTypeRules(body.tipoMapa);
+    const model = body.modelo?.trim() || DEFAULT_IMAGE_MODEL;
     const aspectRatio = closestAspectRatio(Number(body.largura) || 4, Number(body.altura) || 3);
     const cleanBase64 = body.imagemBase64.replace(/^data:image\/[a-zA-Z+]+;base64,/, '');
 
+    const requestedSize =
+      body.imageSize && VALID_IMAGE_SIZES.has(body.imageSize) ? body.imageSize : '2K';
+    const responseFormat: Record<string, unknown> = {
+      type: 'image',
+      aspect_ratio: aspectRatio,
+    };
+    if (modelSupportsImageSize(model)) {
+      responseFormat.image_size = requestedSize;
+    }
+
     const ai = getGeminiClient();
     const prompt =
-      `${STYLE_PROMPTS[styleKey]} ` +
-      'CRITICAL PRESERVATION RULES: Keep the exact same composition, framing, aspect ratio, scale, and pixel alignment. ' +
-      'DO NOT move, erase, add, redraw, or reshape ANY walls, doors, rivers, roads, coastlines, mountains, forests, buildings, compass rose, borders, or symbols. ' +
-      'DO NOT add any new text, letters, numbers, or labels. Keep every existing black ink line in its exact position.';
+      `${SHARED_PROMPTS.stylePrompts[styleKey]} ` +
+      `MAP TYPE PRESERVATION (${rules.rotulo}): ${rules.preservationRules} ` +
+      SHARED_PROMPTS.commonPreservationTail;
 
     const interaction = await withRetry(() =>
       ai.interactions.create({
@@ -438,10 +537,7 @@ app.post('/api/gemini/colorir', async (req: Request, res: Response) => {
             text: prompt,
           },
         ],
-        response_format: {
-          type: 'image',
-          aspect_ratio: aspectRatio,
-        },
+        response_format: responseFormat,
         store: false,
       })
     );
@@ -459,6 +555,7 @@ app.post('/api/gemini/colorir', async (req: Request, res: Response) => {
       mimeType: img.mime_type || 'image/png',
       modeloUsado: model,
       aspectRatioUsado: aspectRatio,
+      imageSizeUsado: modelSupportsImageSize(model) ? requestedSize : '1K',
     });
   } catch (err) {
     const info = getUpstreamErrorInfo(err);
@@ -469,6 +566,8 @@ app.post('/api/gemini/colorir', async (req: Request, res: Response) => {
 interface EnhanceRequestBody {
   imagemBase64?: string;
   mimeType?: string;
+  tipoMapa?: string;
+  imageSize?: string;
   largura?: number;
   altura?: number;
   modelo?: string;
@@ -487,16 +586,26 @@ app.post('/api/gemini/melhorar', async (req: Request, res: Response) => {
       body.mimeType === 'image/png' || body.mimeType === 'image/webp'
         ? body.mimeType
         : 'image/jpeg';
-    const model = body.modelo?.trim() || 'gemini-3.1-flash-lite-image';
+    const { rules } = getMapTypeRules(body.tipoMapa);
+    const model = body.modelo?.trim() || DEFAULT_IMAGE_MODEL;
     const aspectRatio = closestAspectRatio(Number(body.largura) || 4, Number(body.altura) || 3);
     const cleanBase64 = body.imagemBase64.replace(/^data:image\/[a-zA-Z+]+;base64,/, '');
 
+    const requestedSize =
+      body.imageSize && VALID_IMAGE_SIZES.has(body.imageSize) ? body.imageSize : '2K';
+    const responseFormat: Record<string, unknown> = {
+      type: 'image',
+      aspect_ratio: aspectRatio,
+    };
+    if (modelSupportsImageSize(model)) {
+      responseFormat.image_size = requestedSize;
+    }
+
     const ai = getGeminiClient();
     const prompt =
-      'Restore and subtly clean this scanned tabletop RPG map: reduce scan grain and compression artifacts, crisp up existing fine ink linework, and even out minor smudges on the paper. ' +
-      'CRITICAL PRESERVATION RULES: Keep the exact same composition, framing, aspect ratio, scale, and colors. ' +
-      'DO NOT move, erase, add, redraw, or reshape ANY walls, doors, rivers, roads, coastlines, mountains, forests, buildings, compass rose, borders, or symbols. ' +
-      'DO NOT invent new text or letters.';
+      'Restore and subtly clean this scanned tabletop RPG map: reduce scan grain and compression artifacts, crisp up existing fine ink linework, and even out minor smudges on the paper while keeping existing colors intact. ' +
+      `MAP TYPE PRESERVATION (${rules.rotulo}): ${rules.preservationRules} ` +
+      SHARED_PROMPTS.commonPreservationTail;
 
     const interaction = await withRetry(() =>
       ai.interactions.create({
@@ -512,10 +621,7 @@ app.post('/api/gemini/melhorar', async (req: Request, res: Response) => {
             text: prompt,
           },
         ],
-        response_format: {
-          type: 'image',
-          aspect_ratio: aspectRatio,
-        },
+        response_format: responseFormat,
         store: false,
       })
     );
@@ -533,6 +639,7 @@ app.post('/api/gemini/melhorar', async (req: Request, res: Response) => {
       mimeType: img.mime_type || 'image/png',
       modeloUsado: model,
       aspectRatioUsado: aspectRatio,
+      imageSizeUsado: modelSupportsImageSize(model) ? requestedSize : '1K',
     });
   } catch (err) {
     const info = getUpstreamErrorInfo(err);

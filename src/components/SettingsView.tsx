@@ -11,7 +11,14 @@ import {
   Upload,
 } from 'lucide-react';
 import { createAvailableProviders } from '../ai/registry';
-import { DEFAULT_GEMINI_MODELS, GEMINI_OPERATIONS_META } from '../config/geminiConfig';
+import { GeminiProvider } from '../ai/GeminiProvider';
+import {
+  DEFAULT_GEMINI_MODELS,
+  GEMINI_IMAGE_MODEL_SUGGESTIONS,
+  GEMINI_OPERATIONS_META,
+  GEMINI_TEXT_MODEL_SUGGESTIONS,
+} from '../config/geminiConfig';
+import { MAP_TYPES } from '../config/mapPrompts';
 import {
   DEFAULT_LOCAL_AI_CONFIG,
   isDesktop,
@@ -23,7 +30,13 @@ import {
   type ProviderChoice,
   type PythonTestResult,
 } from '../platform/detectPlatform';
-import type { AIOperationName, AppSettings, ThemeMode } from '../types/app';
+import type {
+  AIOperationName,
+  AppSettings,
+  GeminiImageSize,
+  MapTypeId,
+  ThemeMode,
+} from '../types/app';
 
 interface SettingsViewProps {
   settings: AppSettings;
@@ -93,6 +106,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [keyDraft, setKeyDraft] = useState('');
   const [keyBusy, setKeyBusy] = useState(false);
   const [keyMessage, setKeyMessage] = useState<string | null>(null);
+  const [keyTesting, setKeyTesting] = useState(false);
+  const [keyTestResult, setKeyTestResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [desktopError, setDesktopError] = useState<string | null>(null);
 
   const [comfyTesting, setComfyTesting] = useState(false);
@@ -239,10 +254,33 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         prev ? { ...prev, temChaveGemini: status.temChaveGemini } : prev
       );
       setKeyMessage('Chave removida do armazenamento local.');
+      setKeyTestResult(null);
     } catch (err) {
       setDesktopError(err instanceof Error ? err.message : 'Falha ao remover chave.');
     } finally {
       setKeyBusy(false);
+    }
+  };
+
+  const handleTestGeminiKey = async () => {
+    setKeyTesting(true);
+    setKeyTestResult(null);
+    setDesktopError(null);
+    try {
+      const tester = new GeminiProvider({
+        getApiKey: () => settings.geminiApiKey,
+        getModels: () => settings.geminiModels,
+        getImageSize: () => settings.geminiImageSize,
+      });
+      const res = await tester.testarChave(settings.geminiModels.detectarTexto);
+      setKeyTestResult({ ok: true, text: res.mensagem });
+    } catch (err) {
+      setKeyTestResult({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Não foi possível validar a chave.',
+      });
+    } finally {
+      setKeyTesting(false);
     }
   };
 
@@ -754,20 +792,47 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     Salvar chave
                   </button>
                   {desktopInfo?.temChaveGemini && (
-                    <button
-                      type="button"
-                      disabled={keyBusy}
-                      onClick={() => void handleRemoveGeminiKey()}
-                      className="px-3 py-2 rounded-md text-xs font-medium border border-red-300 dark:border-red-900/70 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/40 whitespace-nowrap"
-                    >
-                      Remover
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        disabled={keyBusy || keyTesting}
+                        onClick={() => void handleTestGeminiKey()}
+                        className="px-3.5 py-2 rounded-md text-xs font-semibold bg-[#B8862D] hover:bg-[#9F7222] dark:bg-[#D4A14A] dark:hover:bg-[#C08E39] text-[#FAF9F6] dark:text-[#12151C] disabled:opacity-50 whitespace-nowrap"
+                      >
+                        {keyTesting ? 'Testando...' : 'Testar chave'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={keyBusy}
+                        onClick={() => void handleRemoveGeminiKey()}
+                        className="px-3 py-2 rounded-md text-xs font-medium border border-red-300 dark:border-red-900/70 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/40 whitespace-nowrap"
+                      >
+                        Remover
+                      </button>
+                    </>
                   )}
                 </div>
 
                 {keyMessage && (
                   <p className="text-xs text-[#8F651A] dark:text-[#D4A14A]">{keyMessage}</p>
                 )}
+
+                {keyTestResult && (
+                  <p
+                    className={`p-2.5 rounded-md border text-xs ${
+                      keyTestResult.ok
+                        ? 'border-emerald-300 dark:border-emerald-900/70 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-900 dark:text-emerald-200'
+                        : 'border-red-300 dark:border-red-900/70 bg-red-50 dark:bg-red-950/35 text-red-800 dark:text-red-200'
+                    }`}
+                  >
+                    {keyTestResult.text}
+                  </p>
+                )}
+
+                <p className="text-[11px] text-[#59606E] dark:text-[#8D96A8] leading-relaxed">
+                  Não precisa de Firebase nem configuração avançada no Google Cloud: crie sua chave em{' '}
+                  <span className="font-mono">aistudio.google.com/apikey</span> e cole acima apenas uma vez.
+                </p>
               </div>
             </section>
           </>
@@ -788,19 +853,110 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </>
               ) : (
                 <>
-                  As chamadas ao Gemini (detecção de texto, tradução com glossário, colorização e melhoria opcional) são feitas pelo servidor da aplicação usando a chave configurada em{' '}
-                  <span className="font-medium text-[#1C1F26] dark:text-[#ECEFF4]">
-                    Settings &gt; Secrets
-                  </span>
-                  .
+                  As chamadas ao Gemini (detecção de texto, tradução com glossário, colorização e melhoria opcional) são feitas pelo servidor da aplicação usando a variável{' '}
+                  <span className="font-mono text-[#1C1F26] dark:text-[#ECEFF4]">
+                    GEMINI_API_KEY
+                  </span>{' '}
+                  no <span className="font-mono">.env</span> local ou em Settings &gt; Secrets.
                 </>
               )}
             </p>
-            {!isDesktop && serverConfigured === false && (
-              <p className="text-xs text-amber-800 dark:text-amber-300 pt-1">
-                A variável <span className="font-mono">GEMINI_API_KEY</span> ainda não foi detectada no servidor. Configure-a em Settings &gt; Secrets para habilitar tradução e colorização.
-              </p>
+            {!isDesktop && (
+              <div className="pt-1 flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  disabled={keyTesting}
+                  onClick={() => void handleTestGeminiKey()}
+                  className="px-3.5 py-1.5 rounded-md text-xs font-semibold bg-[#B8862D] hover:bg-[#9F7222] dark:bg-[#D4A14A] dark:hover:bg-[#C08E39] text-[#FAF9F6] dark:text-[#12151C] disabled:opacity-50"
+                >
+                  {keyTesting ? 'Testando API...' : 'Testar chave da API'}
+                </button>
+                {serverConfigured === false && (
+                  <span className="text-xs text-amber-800 dark:text-amber-300">
+                    GEMINI_API_KEY ainda não detectada no servidor.
+                  </span>
+                )}
+                {keyTestResult && (
+                  <span
+                    className={`text-xs ${
+                      keyTestResult.ok
+                        ? 'text-emerald-700 dark:text-emerald-300'
+                        : 'text-red-700 dark:text-red-300'
+                    }`}
+                  >
+                    {keyTestResult.text}
+                  </span>
+                )}
+              </div>
             )}
+          </div>
+
+          {/* Tipo de mapa padrão + resolução de saída Gemini */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="p-4 rounded-lg border border-[#DCD9D0] dark:border-[#232936] bg-[#FAF9F6] dark:bg-[#151921] space-y-2">
+              <label
+                htmlFor="default-map-type"
+                className="text-xs font-semibold text-[#1C1F26] dark:text-[#ECEFF4] block"
+              >
+                Tipo de mapa padrão
+              </label>
+              <select
+                id="default-map-type"
+                value={settings.defaultMapType}
+                onChange={(e) => {
+                  onUpdateSettings({
+                    ...settings,
+                    defaultMapType: e.target.value as MapTypeId,
+                  });
+                  flashSaved();
+                }}
+                className="w-full px-3 py-2 rounded-md text-xs bg-[#F3F2EE] dark:bg-[#0E1116] border border-[#D4D0C5] dark:border-[#262C38] text-[#1C1F26] dark:text-[#ECEFF4]"
+              >
+                {MAP_TYPES.map((mt) => (
+                  <option key={mt.id} value={mt.id}>
+                    {mt.rotulo}
+                  </option>
+                ))}
+              </select>
+              <p className="text-[11px] text-[#59606E] dark:text-[#8D96A8]">
+                Aplica regras específicas de OCR, tradução e preservação geográfica.
+              </p>
+            </div>
+
+            <div className="p-4 rounded-lg border border-[#DCD9D0] dark:border-[#232936] bg-[#FAF9F6] dark:bg-[#151921] space-y-2">
+              <label
+                htmlFor="gemini-image-size"
+                className="text-xs font-semibold text-[#1C1F26] dark:text-[#ECEFF4] block"
+              >
+                Resolução de saída de imagem (Gemini)
+              </label>
+              <div className="grid grid-cols-3 gap-1.5">
+                {(['1K', '2K', '4K'] as GeminiImageSize[]).map((sz) => {
+                  const active = settings.geminiImageSize === sz;
+                  return (
+                    <button
+                      key={sz}
+                      id={sz === '1K' ? 'gemini-image-size' : undefined}
+                      type="button"
+                      onClick={() => {
+                        onUpdateSettings({ ...settings, geminiImageSize: sz });
+                        flashSaved();
+                      }}
+                      className={`py-2 rounded-md text-xs font-semibold border transition-colors ${
+                        active
+                          ? 'border-[#B8862D] dark:border-[#D4A14A] bg-[#B8862D]/15 text-[#8F651A] dark:text-[#E2B45E]'
+                          : 'border-[#D4D0C5] dark:border-[#262C38] text-[#59606E] dark:text-[#96A0B2] hover:bg-[#ECEAE3] dark:hover:bg-[#1D2330]'
+                      }`}
+                    >
+                      {sz}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-[11px] text-[#59606E] dark:text-[#8D96A8]">
+                Recomendado <strong>2K ou 4K</strong> para impressão em tecido (requer Nano Banana 3, 2.1 ou Pro).
+              </p>
+            </div>
           </div>
 
           {/* Modelos Gemini por operação */}
@@ -811,7 +967,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   Modelos Gemini por operação
                 </h3>
                 <p className="text-xs text-[#59606E] dark:text-[#8D96A8]">
-                  Valores iniciais definidos em <span className="font-mono">src/config/geminiConfig.ts</span>. Você pode trocá-los a qualquer momento.
+                  Clique em uma sugestão oficial ou digite qualquer ID de modelo.
                 </p>
               </div>
               <button
@@ -825,33 +981,63 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
 
             <div className="divide-y divide-[#E4E1D9] dark:divide-[#202633] border border-[#DCD9D0] dark:border-[#232936] rounded-lg bg-[#FAF9F6] dark:bg-[#151921]">
-              {GEMINI_OPERATIONS_META.map((op) => (
-                <div
-                  key={op.chave}
-                  className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                >
-                  <div className="min-w-0 space-y-0.5">
-                    <label
-                      htmlFor={`model-${op.chave}`}
-                      className="text-sm font-medium text-[#1C1F26] dark:text-[#ECEFF4] block"
-                    >
-                      {op.rotulo}
-                    </label>
-                    <p className="text-xs text-[#59606E] dark:text-[#8D96A8]">
-                      {op.descricao}
-                    </p>
+              {GEMINI_OPERATIONS_META.map((op) => {
+                const suggestions =
+                  op.tipo === 'texto'
+                    ? GEMINI_TEXT_MODEL_SUGGESTIONS
+                    : op.tipo === 'imagem'
+                      ? GEMINI_IMAGE_MODEL_SUGGESTIONS
+                      : [];
+                return (
+                  <div key={op.chave} className="p-4 space-y-2.5">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="min-w-0 space-y-0.5">
+                        <label
+                          htmlFor={`model-${op.chave}`}
+                          className="text-sm font-medium text-[#1C1F26] dark:text-[#ECEFF4] block"
+                        >
+                          {op.rotulo}
+                        </label>
+                        <p className="text-xs text-[#59606E] dark:text-[#8D96A8]">
+                          {op.descricao}
+                        </p>
+                      </div>
+                      <input
+                        id={`model-${op.chave}`}
+                        type="text"
+                        value={settings.geminiModels[op.chave]}
+                        onChange={(e) => setModel(op.chave, e.target.value)}
+                        placeholder="Defina o identificador do modelo"
+                        spellCheck={false}
+                        className="w-full sm:w-64 shrink-0 px-3 py-2 rounded-md text-xs font-mono bg-[#F3F2EE] dark:bg-[#0E1116] border border-[#D4D0C5] dark:border-[#262C38] text-[#1C1F26] dark:text-[#ECEFF4] placeholder:text-[#7A8190] focus:outline-none focus:border-[#B8862D] dark:focus:border-[#D4A14A]"
+                      />
+                    </div>
+                    {suggestions.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {suggestions.map((sug) => {
+                          const isCurrent = settings.geminiModels[op.chave] === sug.id;
+                          return (
+                            <button
+                              key={sug.id}
+                              type="button"
+                              title={sug.nota}
+                              onClick={() => setModel(op.chave, sug.id)}
+                              className={`px-2 py-1 rounded text-[11px] font-medium border transition-colors ${
+                                isCurrent
+                                  ? 'border-[#B8862D] dark:border-[#D4A14A] bg-[#B8862D]/12 text-[#8F651A] dark:text-[#E2B45E]'
+                                  : 'border-[#DCD9D0] dark:border-[#262C38] text-[#59606E] dark:text-[#8D96A8] hover:text-[#1C1F26] dark:hover:text-[#ECEFF4]'
+                              }`}
+                            >
+                              {sug.rotulo}
+                              {sug.maxImageSize ? ` (${sug.maxImageSize})` : ''}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
-                  <input
-                    id={`model-${op.chave}`}
-                    type="text"
-                    value={settings.geminiModels[op.chave]}
-                    onChange={(e) => setModel(op.chave, e.target.value)}
-                    placeholder="Defina o identificador do modelo"
-                    spellCheck={false}
-                    className="w-full sm:w-64 shrink-0 px-3 py-2 rounded-md text-xs font-mono bg-[#F3F2EE] dark:bg-[#0E1116] border border-[#D4D0C5] dark:border-[#262C38] text-[#1C1F26] dark:text-[#ECEFF4] placeholder:text-[#7A8190] focus:outline-none focus:border-[#B8862D] dark:focus:border-[#D4A14A]"
-                  />
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         </section>

@@ -20,6 +20,7 @@ export interface ImageTile {
 
 export interface RawModelTextDetection {
   texto?: string;
+  categoria?: string;
   x?: number;
   y?: number;
   largura?: number;
@@ -286,9 +287,19 @@ export function mapTileDetectionsToGlobal(
     if (!tile.isEdgeYStart && ny < edgeMargin) edgePenalty += 1;
     if (!tile.isEdgeYEnd && ny + nh > 1000 - edgeMargin) edgePenalty += 1;
 
+    const rawCat = typeof raw.categoria === 'string' ? raw.categoria.trim().toLowerCase() : '';
+    const validCategories = new Set([
+      'oceano', 'mar', 'baia', 'rio', 'lago', 'montanha', 'floresta', 'deserto',
+      'pantano', 'regiao', 'reino', 'cidade', 'estrada', 'legenda', 'bussola', 'numero', 'outro',
+    ]);
+    const categoria = validCategories.has(rawCat)
+      ? (rawCat as DetectedTextRegion['categoria'])
+      : undefined;
+
     candidates.push({
       id: createId(),
       textoOriginal: texto,
+      categoria,
       x: Math.round(absX),
       y: Math.round(absY),
       largura: Math.round(absW),

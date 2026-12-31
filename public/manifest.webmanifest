@@ -1,0 +1,10 @@
+{
+  "name": "Restaurador de Mapas de RPG",
+  "short_name": "Mapas RPG",
+  "description": "Restauração não destrutiva, tradução com glossário e preparação de mapas de RPG para mesa e impressão em tecido.",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#0E1116",
+  "theme_color": "#B8862D",
+  "lang": "pt-BR"
+}

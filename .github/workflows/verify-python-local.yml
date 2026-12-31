@@ -1,0 +1,52 @@
+name: Testagem e Verificação (Python / AMD Local)
+
+on:
+  workflow_dispatch:
+    inputs:
+      install_light_deps:
+        description: "Testar instalação das dependências leves (FastAPI/Pillow/NumPy, sem PyTorch/Paddle)?"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify-python:
+    name: Validar serviço local Python (PaddleOCR / LaMa)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Baixar código do repositório
+        uses: actions/checkout@v4
+
+      - name: Configurar Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Verificar sintaxe e arquivos do serviço local
+        run: |
+          test -f local-ai-service/app.py
+          test -f local-ai-service/requirements.txt
+          python -m py_compile local-ai-service/app.py
+          echo "✓ Sintaxe Python de local-ai-service/app.py OK"
+
+      - name: Validar carregamento básico do app FastAPI (deps leves)
+        if: ${{ inputs.install_light_deps == true }}
+        run: |
+          python -m pip install --upgrade pip
+          pip install fastapi uvicorn pillow numpy pydantic
+          PYTHONPATH=local-ai-service python -c "import app; routes = sorted(r.path for r in app.app.routes); print('Rotas:', routes); assert '/health' in routes and '/ocr' in routes and '/inpaint' in routes; print('✓ FastAPI app validado com sucesso')"
+
+      - name: Resumo da verificação Python
+        run: |
+          {
+            echo "## Verificação do serviço Python local concluída"
+            echo ""
+            echo "- \`py_compile local-ai-service/app.py\`: OK"
+            echo "- Rotas \`/health\`, \`/ocr\`, \`/inpaint\`: ${{ inputs.install_light_deps && 'OK' || 'Pulado' }}"
+            echo "- Observação: pacotes pesados (PaddleOCR / LaMa) não são baixados neste teste rápido."
+          } >> "$GITHUB_STEP_SUMMARY"

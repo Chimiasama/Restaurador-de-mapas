@@ -5,6 +5,7 @@ directories:
   output: release
 files:
   - dist/**/*
+  - shared/**/*
   - electron/main.cjs
   - electron/preload.cjs
   - package.json

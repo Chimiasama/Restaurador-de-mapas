@@ -70,7 +70,7 @@ import {
 } from './image/fileImport';
 import { buildNonDestructivePatchCanvas } from './image/textEraser';
 import { imageProcessor } from './image/workerClient';
-import { loadGlossary, saveGlossary } from './storage/glossaryStorage';
+import { loadGlossary, mergeGlossaries, saveGlossary } from './storage/glossaryStorage';
 import {
   deleteProject as dbDeleteProject,
   generateProjectId,
@@ -97,6 +97,7 @@ import type {
   GridSettings,
   ImageAdjustments,
   ManualBrushStroke,
+  MapTypeId,
   PoiIconId,
   PoiMarker,
   PrintFogArea,
@@ -134,6 +135,12 @@ function createItemId(): string {
 export default function App() {
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
   const [glossary, setGlossary] = useState<GlossaryEntry[]>(() => loadGlossary());
+  const [projectGlossary, setProjectGlossary] = useState<GlossaryEntry[]>([]);
+  const [mapType, setMapType] = useState<MapTypeId>(() => loadSettings().defaultMapType);
+  const effectiveGlossary = useMemo(
+    () => mergeGlossaries(glossary, projectGlossary),
+    [glossary, projectGlossary]
+  );
   const [activeView, setActiveView] = useState<AppView>('editor');
   const [editorMode, setEditorMode] = useState<EditorMode>('ajustes');
   const [activeDoc, setActiveDoc] = useState<ActiveDocument | null>(null);
@@ -423,8 +430,9 @@ export default function App() {
       new GeminiProvider({
         getApiKey: () => settings.geminiApiKey,
         getModels: () => settings.geminiModels,
+        getImageSize: () => settings.geminiImageSize,
       }),
-    [settings.geminiApiKey, settings.geminiModels]
+    [settings.geminiApiKey, settings.geminiModels, settings.geminiImageSize]
   );
 
   const localProvider = useMemo(
@@ -660,6 +668,8 @@ export default function App() {
       setBrushStrokes(savedTr?.pinceis ?? []);
       setShowTranslatedText(savedTr?.exibirTextoTraduzido ?? true);
       setShowEraseLayer(savedTr?.exibirLimpezaFundo ?? true);
+      setMapType(savedTr?.tipoMapa ?? settings.defaultMapType);
+      setProjectGlossary(savedTr?.glossarioProjeto ?? []);
       setSelectedTextId(null);
       setBrushMode('off');
       setTranslationDirty(false);
@@ -804,6 +814,8 @@ export default function App() {
         pinceis: brushStrokes,
         exibirTextoTraduzido: showTranslatedText,
         exibirLimpezaFundo: showEraseLayer,
+        tipoMapa: mapType,
+        glossarioProjeto: projectGlossary.length > 0 ? projectGlossary : undefined,
       };
 
       const nevoa = cloneFogSettings(fogSettings);
@@ -1013,43 +1025,59 @@ export default function App() {
     [activeDoc?.id, handleRenameProject]
   );
 
-  // Construção do mapa base SEM a camada de texto nova (para Colorir e Melhorar com IA)
-  const buildBaseMapBlobWithoutNewText = useCallback(async (): Promise<Blob> => {
-    if (!activeDoc) throw new Error('Nenhum mapa aberto.');
-    const canvas = document.createElement('canvas');
-    canvas.width = activeDoc.previewLargura;
-    canvas.height = activeDoc.previewAltura;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('Falha ao preparar mapa base.');
-    ctx.putImageData(adjustedBuffer ?? activeDoc.previewOriginalBuffer, 0, 0);
+  // Construção do mapa base EM RESOLUÇÃO REAL SEM a camada de texto nova (para Colorir e Melhorar/Upscale)
+  const buildBaseMapBlobWithoutNewText = useCallback(
+    async (preferEnhanced = false): Promise<{ blob: Blob; width: number; height: number }> => {
+      if (!activeDoc) throw new Error('Nenhum mapa aberto.');
+      const sourceBlob =
+        preferEnhanced && enhanceAccepted && enhanceBlob
+          ? enhanceBlob
+          : activeDoc.imagemOriginal;
+      const bmp = await createImageBitmap(sourceBlob);
+      try {
+        const w = bmp.width;
+        const h = bmp.height;
+        const hasErase =
+          showEraseLayer &&
+          (translationItems.some((i) => i.status === 'aprovado' && i.apagarOriginal) ||
+            brushStrokes.length > 0);
 
-    // Opcional: aplica somente o apagamento aprovado dos textos antigos (nunca coloca o texto novo!)
-    const hasErase =
-      showEraseLayer &&
-      (translationItems.some((i) => i.status === 'aprovado' && i.apagarOriginal) ||
-        brushStrokes.length > 0);
-    if (hasErase) {
-      const scaleX = activeDoc.previewLargura / activeDoc.largura;
-      const scaleY = activeDoc.previewAltura / activeDoc.altura;
-      const patch = buildNonDestructivePatchCanvas(
-        canvas,
-        translationItems,
-        brushStrokes,
-        scaleX,
-        scaleY,
-        showEraseLayer
-      );
-      ctx.drawImage(patch, 0, 0);
-    }
+        if (!hasErase) {
+          return { blob: sourceBlob, width: w, height: h };
+        }
 
-    return new Promise<Blob>((resolve, reject) => {
-      canvas.toBlob(
-        (b) => (b ? resolve(b) : reject(new Error('Falha ao gerar imagem base.'))),
-        'image/jpeg',
-        0.92
-      );
-    });
-  }, [activeDoc, adjustedBuffer, brushStrokes, showEraseLayer, translationItems]);
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) throw new Error('Falha ao preparar mapa base em alta resolução.');
+        ctx.drawImage(bmp, 0, 0, w, h);
+
+        const scaleX = w / activeDoc.largura;
+        const scaleY = h / activeDoc.altura;
+        const patch = buildNonDestructivePatchCanvas(
+          canvas,
+          translationItems,
+          brushStrokes,
+          scaleX,
+          scaleY,
+          showEraseLayer
+        );
+        ctx.drawImage(patch, 0, 0);
+
+        const blob = await new Promise<Blob>((resolve, reject) => {
+          canvas.toBlob(
+            (b) => (b ? resolve(b) : reject(new Error('Falha ao gerar imagem base em alta resolução.'))),
+            'image/png'
+          );
+        });
+        return { blob, width: w, height: h };
+      } finally {
+        bmp.close();
+      }
+    },
+    [activeDoc, brushStrokes, enhanceAccepted, enhanceBlob, showEraseLayer, translationItems]
+  );
 
   // 1. Detectar textos com blocos sobrepostos + deduplicação
   const handleDetectTexts = useCallback(
@@ -1079,6 +1107,7 @@ export default function App() {
           imagem: activeDoc.imagemOriginal,
           largura: activeDoc.largura,
           altura: activeDoc.altura,
+          tipoMapa: mapType,
           onProgress: (progresso, rotulo) =>
             setTaskState({ ativa: true, rotulo, progresso }),
         });
@@ -1087,6 +1116,7 @@ export default function App() {
           id: r.id,
           textoOriginal: r.textoOriginal,
           textoTraduzido: '',
+          categoria: r.categoria,
           x: r.x,
           y: r.y,
           largura: r.largura,
@@ -1139,10 +1169,10 @@ export default function App() {
         setTaskState({ ativa: false, rotulo: '', progresso: 0 });
       }
     },
-    [activeDoc, geminiProvider, localProvider, pushUndoSnapshot]
+    [activeDoc, geminiProvider, localProvider, mapType, pushUndoSnapshot]
   );
 
-  // 2. Traduzir textos detectados usando glossário editável
+  // 2. Traduzir textos detectados usando glossário mesclado (global + projeto), categoria e tipo de mapa
   const handleTranslateAll = useCallback(async () => {
     const targets = translationItems.filter(
       (i) => i.status !== 'ignorado' && i.textoOriginal.trim().length > 0
@@ -1160,10 +1190,15 @@ export default function App() {
 
     try {
       const results = await geminiProvider.traduzir({
-        regioes: targets.map((t) => ({ id: t.id, textoOriginal: t.textoOriginal })),
+        regioes: targets.map((t) => ({
+          id: t.id,
+          textoOriginal: t.textoOriginal,
+          categoria: t.categoria,
+        })),
         idiomaOrigem: 'en',
         idiomaDestino: 'pt-BR',
-        glossario: glossary,
+        glossario: effectiveGlossary,
+        tipoMapa: mapType,
       });
 
       const byId = new Map(results.map((r) => [r.id, r.textoTraduzido]));
@@ -1178,7 +1213,7 @@ export default function App() {
       );
       setTranslationDirty(true);
       setBannerNotice(
-        'Traduções preenchidas para revisão. Nada é aplicado até você clicar em "Aprovar".'
+        'Traduções preenchidas para revisão. Confira eventuais avisos (⚠) antes de clicar em "Aprovar".'
       );
     } catch (err) {
       setBannerError(
@@ -1190,7 +1225,7 @@ export default function App() {
       setIsTranslating(false);
       setTaskState({ ativa: false, rotulo: '', progresso: 0 });
     }
-  }, [geminiProvider, glossary, pushUndoSnapshot, translationItems]);
+  }, [effectiveGlossary, geminiProvider, mapType, pushUndoSnapshot, translationItems]);
 
   const handleAddManualItem = useCallback(() => {
     if (!activeDoc) return;
@@ -1273,19 +1308,21 @@ export default function App() {
       setTaskState({
         ativa: true,
         rotulo: useLocal
-          ? 'Preparando mapa sem camada de texto para ComfyUI...'
-          : 'Preparando mapa sem camada de texto para colorir...',
+          ? 'Preparando mapa em alta resolução para ComfyUI...'
+          : 'Preparando mapa em alta resolução para colorir...',
         progresso: 10,
       });
 
       try {
-        const baseBlob = await buildBaseMapBlobWithoutNewText();
+        const base = await buildBaseMapBlobWithoutNewText(true);
         const provider = useLocal && localProvider ? localProvider : geminiProvider;
         const rawColorBlob = await provider.colorir({
-          imagem: baseBlob,
-          largura: activeDoc.largura,
-          altura: activeDoc.altura,
+          imagem: base.blob,
+          largura: base.width,
+          altura: base.height,
+          tipoMapa: mapType,
           instrucoesEstilo: colorizeStyle,
+          imageSize: settings.geminiImageSize,
           onProgress: (progresso, rotulo) =>
             setTaskState({
               ativa: true,
@@ -1296,15 +1333,15 @@ export default function App() {
 
         setTaskState({
           ativa: true,
-          rotulo: 'Alinhando resultado e verificando traços...',
+          rotulo: 'Alinhando resultado e verificando quadrantes (4×4)...',
           progresso: 90,
         });
 
         const { alignedBlob, report } = await alignAndCheckImage(
-          activeDoc.imagemOriginal,
+          base.blob,
           rawColorBlob,
-          activeDoc.previewLargura,
-          activeDoc.previewAltura
+          base.width,
+          base.height
         );
 
         setColorizeBlob(alignedBlob);
@@ -1318,7 +1355,7 @@ export default function App() {
         setBannerNotice(
           report.desalinhado && report.mensagemAviso
             ? report.mensagemAviso
-            : `Colorização aplicada somente em modo cor (${Math.round(report.correlacao * 100)}% de aderência estrutural).`
+            : `Colorização aplicada somente em modo cor (${Math.round(report.correlacao * 100)}% de aderência estrutural · saída ${report.larguraRecebida}×${report.alturaRecebida} px).`
         );
       } catch (err) {
         const message =
@@ -1342,10 +1379,18 @@ export default function App() {
         setTaskState({ ativa: false, rotulo: '', progresso: 0 });
       }
     },
-    [activeDoc, buildBaseMapBlobWithoutNewText, colorizeStyle, geminiProvider, localProvider]
+    [
+      activeDoc,
+      buildBaseMapBlobWithoutNewText,
+      colorizeStyle,
+      geminiProvider,
+      localProvider,
+      mapType,
+      settings.geminiImageSize,
+    ]
   );
 
-  // Melhorar com IA (opcional, Local via ComfyUI ou Gemini, sempre comparado ao original)
+  // Melhorar com IA (opcional, Local via ComfyUI ou Gemini, preservando resolução ampliada 2x/4x!)
   const executeEnhance = useCallback(
     async (forceCloud = false) => {
       if (!activeDoc) return;
@@ -1363,19 +1408,21 @@ export default function App() {
       setTaskState({
         ativa: true,
         rotulo: useLocal
-          ? 'Preparando mapa para ampliar no ComfyUI...'
-          : 'Preparando mapa para melhoria opcional...',
+          ? 'Preparando mapa original para ampliar no ComfyUI...'
+          : 'Preparando mapa original para melhoria...',
         progresso: 10,
       });
 
       try {
-        const baseBlob = await buildBaseMapBlobWithoutNewText();
+        const base = await buildBaseMapBlobWithoutNewText(false);
         const provider = useLocal && localProvider ? localProvider : geminiProvider;
         const rawEnhancedBlob = await provider.ampliar({
-          imagem: baseBlob,
-          largura: activeDoc.largura,
-          altura: activeDoc.altura,
+          imagem: base.blob,
+          largura: base.width,
+          altura: base.height,
+          tipoMapa: mapType,
           fator: 2,
+          imageSize: settings.geminiImageSize,
           onProgress: (progresso, rotulo) =>
             setTaskState({
               ativa: true,
@@ -1386,15 +1433,16 @@ export default function App() {
 
         setTaskState({
           ativa: true,
-          rotulo: 'Alinhando e comparando com o original...',
+          rotulo: 'Verificando aderência estrutural em alta resolução...',
           progresso: 92,
         });
 
         const { alignedBlob, report } = await alignAndCheckImage(
-          activeDoc.imagemOriginal,
+          base.blob,
           rawEnhancedBlob,
-          activeDoc.previewLargura,
-          activeDoc.previewAltura
+          base.width,
+          base.height,
+          { preserveGeneratedResolution: true }
         );
 
         setEnhanceBlob(alignedBlob);
@@ -1403,12 +1451,13 @@ export default function App() {
           return URL.createObjectURL(alignedBlob);
         });
         setEnhanceAlignment(report);
-        // Abre automaticamente no comparador Antes / Depois contra o original
         setEnhanceAccepted(true);
         setEnhanceDirty(true);
         setForceCompareToken((n) => n + 1);
         setBannerNotice(
-          'Melhoria concluída e aberta no comparador Antes / Depois contra o original. Use "Descartar" se preferir manter apenas o original.'
+          report.desalinhado && report.mensagemAviso
+            ? report.mensagemAviso
+            : `Ampliação/melhoria concluída (${report.larguraRecebida}×${report.alturaRecebida} px, ${Math.round(report.correlacao * 100)}% de aderência estrutural) e aberta no comparador Antes / Depois.`
         );
       } catch (err) {
         const message =
@@ -1432,7 +1481,14 @@ export default function App() {
         setTaskState({ ativa: false, rotulo: '', progresso: 0 });
       }
     },
-    [activeDoc, buildBaseMapBlobWithoutNewText, geminiProvider, localProvider]
+    [
+      activeDoc,
+      buildBaseMapBlobWithoutNewText,
+      geminiProvider,
+      localProvider,
+      mapType,
+      settings.geminiImageSize,
+    ]
   );
 
   // Atalhos globais de desfazer/refazer e salvar
@@ -2163,7 +2219,13 @@ export default function App() {
                 <TranslationPanel
                   items={translationItems}
                   selectedId={selectedTextId}
-                  glossaryCount={glossary.length}
+                  glossaryCount={effectiveGlossary.length}
+                  glossary={effectiveGlossary}
+                  mapType={mapType}
+                  onChangeMapType={(nextType) => {
+                    setMapType(nextType);
+                    setTranslationDirty(true);
+                  }}
                   isDetecting={isDetecting}
                   isTranslating={isTranslating}
                   showTranslatedText={showTranslatedText}
@@ -2491,6 +2553,16 @@ export default function App() {
         <GlossaryModal
           entries={glossary}
           onChange={setGlossary}
+          projectEntries={activeDoc ? projectGlossary : undefined}
+          onChangeProject={
+            activeDoc
+              ? (next) => {
+                  setProjectGlossary(next);
+                  setTranslationDirty(true);
+                }
+              : undefined
+          }
+          projectName={activeDoc?.nome}
           onClose={() => setGlossaryOpen(false)}
         />
       )}

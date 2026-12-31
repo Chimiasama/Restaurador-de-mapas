@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   BookOpen,
   Check,
   Eraser,
@@ -9,13 +10,24 @@ import {
   Paintbrush,
   Plus,
   ScanText,
+  Sparkles,
   Trash2,
   Undo2,
 } from 'lucide-react';
+import {
+  LABEL_CATEGORY_LIST,
+  MAP_TYPES,
+  getCategoryStylePatch,
+  getLabelCategoryMeta,
+} from '../config/mapPrompts';
+import { validateTranslations } from '../image/translationValidator';
 import { FANTASY_FONTS } from '../image/textRenderer';
 import type {
   FantasyFontId,
+  GlossaryEntry,
+  LabelCategory,
   ManualBrushStroke,
+  MapTypeId,
   TranslationItem,
   TranslationItemStatus,
 } from '../types/app';
@@ -24,6 +36,9 @@ interface TranslationPanelProps {
   items: TranslationItem[];
   selectedId: string | null;
   glossaryCount: number;
+  glossary?: GlossaryEntry[];
+  mapType: MapTypeId;
+  onChangeMapType: (tipo: MapTypeId) => void;
   isDetecting: boolean;
   isTranslating: boolean;
   showTranslatedText: boolean;
@@ -54,6 +69,9 @@ export const TranslationPanel: React.FC<TranslationPanelProps> = ({
   items,
   selectedId,
   glossaryCount,
+  glossary = [],
+  mapType,
+  onChangeMapType,
   isDetecting,
   isTranslating,
   showTranslatedText,
@@ -90,6 +108,11 @@ export const TranslationPanel: React.FC<TranslationPanelProps> = ({
     return { todos: items.length, aprovado, pendente, ignorado };
   }, [items]);
 
+  const warningsById = useMemo(
+    () => validateTranslations(items, glossary),
+    [items, glossary]
+  );
+
   const filteredItems = useMemo(() => {
     if (filter === 'todos') return items;
     return items.filter((item) => item.status === filter);
@@ -106,6 +129,27 @@ export const TranslationPanel: React.FC<TranslationPanelProps> = ({
     <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
       {/* Ações principais de detecção, glossário e tradução */}
       <div className="p-4 border-b border-[#E4E1D9] dark:border-[#202633] space-y-3 shrink-0">
+        <div className="space-y-1">
+          <label
+            htmlFor="editor-map-type"
+            className="text-[11px] font-semibold text-[#59606E] dark:text-[#8D96A8] block"
+          >
+            Tipo de mapa (regras de IA)
+          </label>
+          <select
+            id="editor-map-type"
+            value={mapType}
+            onChange={(e) => onChangeMapType(e.target.value as MapTypeId)}
+            className="w-full px-2.5 py-1.5 rounded-md text-xs bg-[#F3F2EE] dark:bg-[#0E1116] border border-[#D4D0C5] dark:border-[#262C38] text-[#1C1F26] dark:text-[#ECEFF4]"
+          >
+            {MAP_TYPES.map((mt) => (
+              <option key={mt.id} value={mt.id}>
+                {mt.rotulo}
+              </option>
+            ))}
+          </select>
+        </div>
+
         <div className="grid grid-cols-2 gap-2">
           <button
             type="button"
@@ -335,6 +379,8 @@ export const TranslationPanel: React.FC<TranslationPanelProps> = ({
         ) : (
           filteredItems.map((item) => {
             const isSelected = item.id === selectedId;
+            const itemWarnings = warningsById.get(item.id) ?? [];
+            const catMeta = item.categoria ? getLabelCategoryMeta(item.categoria) : null;
             return (
               <div
                 key={item.id}
@@ -347,9 +393,25 @@ export const TranslationPanel: React.FC<TranslationPanelProps> = ({
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0 flex-1">
-                    <span className="text-[11px] text-[#59606E] dark:text-[#8D96A8] font-mono truncate block">
-                      {item.manual ? 'Manual' : 'Detectado'} · {Math.round(item.angulo)}°
-                    </span>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-[11px] text-[#59606E] dark:text-[#8D96A8] font-mono truncate">
+                        {item.manual ? 'Manual' : 'Detectado'} · {Math.round(item.angulo)}°
+                      </span>
+                      {catMeta && catMeta.id !== 'outro' && (
+                        <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-[#E6E3DA] dark:bg-[#1E2430] text-[#424854] dark:text-[#AEB7C7]">
+                          {catMeta.rotulo}
+                        </span>
+                      )}
+                      {itemWarnings.length > 0 && (
+                        <span
+                          title={itemWarnings.map((w) => w.mensagem).join('\n')}
+                          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300"
+                        >
+                          <AlertTriangle className="w-2.5 h-2.5" aria-hidden="true" />
+                          {itemWarnings.length}
+                        </span>
+                      )}
+                    </div>
                     <input
                       type="text"
                       value={item.textoOriginal}
@@ -388,6 +450,20 @@ export const TranslationPanel: React.FC<TranslationPanelProps> = ({
                     className="w-full px-2.5 py-1.5 rounded text-xs font-medium bg-[#FAF9F6] dark:bg-[#0B0D12] border border-[#D4D0C5] dark:border-[#262C38] text-[#1C1F26] dark:text-[#ECEFF4] focus:outline-none focus:border-[#B8862D] dark:focus:border-[#D4A14A] resize-y"
                   />
                 </div>
+
+                {itemWarnings.length > 0 && (
+                  <div className="p-2 rounded border border-amber-300/70 dark:border-amber-800/60 bg-amber-50/90 dark:bg-amber-950/30 space-y-1">
+                    {itemWarnings.map((w, idx) => (
+                      <p
+                        key={`${w.codigo}-${idx}`}
+                        className="text-[11px] leading-snug text-amber-900 dark:text-amber-200 flex items-start gap-1.5"
+                      >
+                        <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" aria-hidden="true" />
+                        <span>{w.mensagem}</span>
+                      </p>
+                    ))}
+                  </div>
+                )}
 
                 {/* Controles de aprovação explícita */}
                 <div
@@ -439,6 +515,45 @@ export const TranslationPanel: React.FC<TranslationPanelProps> = ({
                     className="pt-3 mt-2 border-t border-[#DCD9D0] dark:border-[#262C38] space-y-3"
                     onClick={(e) => e.stopPropagation()}
                   >
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <label
+                          htmlFor={`cat-${item.id}`}
+                          className="text-[11px] font-semibold text-[#424854] dark:text-[#AEB7C7]"
+                        >
+                          Categoria cartográfica
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateItem(
+                              item.id,
+                              getCategoryStylePatch(item.categoria ?? 'outro')
+                            )
+                          }
+                          className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#9F7222] dark:text-[#D4A14A] hover:underline"
+                        >
+                          <Sparkles className="w-2.5 h-2.5" aria-hidden="true" />
+                          Aplicar estilo
+                        </button>
+                      </div>
+                      <select
+                        id={`cat-${item.id}`}
+                        value={item.categoria ?? 'outro'}
+                        onChange={(e) =>
+                          onUpdateItem(item.id, {
+                            categoria: e.target.value as LabelCategory,
+                          })
+                        }
+                        className="w-full px-2.5 py-1.5 rounded text-xs bg-[#FAF9F6] dark:bg-[#0E1116] border border-[#D4D0C5] dark:border-[#262C38] text-[#1C1F26] dark:text-[#ECEFF4]"
+                      >
+                        {LABEL_CATEGORY_LIST.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.rotulo}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                     <div className="space-y-1">
                       <label
                         htmlFor={`font-${item.id}`}

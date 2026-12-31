@@ -1,4 +1,4 @@
-import type { GeminiModelsConfig } from '../types/app';
+import type { GeminiImageSize, GeminiModelsConfig } from '../types/app';
 import {
   deduplicateDetections,
   mapTileDetectionsToGlobal,
@@ -22,6 +22,7 @@ import type {
 export interface GeminiProviderConfig {
   getApiKey: () => string;
   getModels: () => GeminiModelsConfig;
+  getImageSize?: () => GeminiImageSize;
 }
 
 /**
@@ -34,7 +35,7 @@ export class GeminiProvider implements AIProvider {
   readonly id = 'gemini';
   readonly nome = 'Gemini';
   readonly descricao =
-    'Detecção em blocos com sobreposição, tradução com glossário, colorização e melhoria opcional.';
+    'Detecção em blocos com sobreposição, tradução com glossário e categoria, colorização (até 4K no Nano Banana 3) e melhoria opcional.';
   readonly disponivelNaWeb = true;
   readonly emBreve = false;
 
@@ -50,6 +51,32 @@ export class GeminiProvider implements AIProvider {
 
   constructor(config: GeminiProviderConfig) {
     this.config = config;
+  }
+
+  async testarChave(modelo?: string): Promise<{ ok: boolean; modeloTestado: string; mensagem: string }> {
+    const model = modelo?.trim() || this.config.getModels().detectarTexto?.trim() || 'gemini-helium';
+    if (isDesktop && window.desktopApi) {
+      return window.desktopApi.gemini.testarChave(model);
+    }
+    const res = await fetch('/api/gemini/testar-chave', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ modelo: model }),
+    });
+    const payload = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      modeloTestado?: string;
+      mensagem?: string;
+      error?: string;
+    };
+    if (!res.ok || !payload.ok) {
+      throw new Error(payload.error || `Falha ao validar a chave (HTTP ${res.status}).`);
+    }
+    return {
+      ok: true,
+      modeloTestado: payload.modeloTestado || model,
+      mensagem: payload.mensagem || `Chave válida com "${model}".`,
+    };
   }
 
   async detectarTexto(entrada: ImagePayload): Promise<DetectedTextRegion[]> {
@@ -79,6 +106,7 @@ export class GeminiProvider implements AIProvider {
           imagemBase64: tile.base64,
           mimeType: tile.mimeType,
           modelo: model,
+          tipoMapa: entrada.tipoMapa,
         });
         rawList = Array.isArray(res.textos) ? (res.textos as RawModelTextDetection[]) : [];
       } else {
@@ -89,6 +117,7 @@ export class GeminiProvider implements AIProvider {
             imagemBase64: tile.base64,
             mimeType: tile.mimeType,
             modelo: model,
+            tipoMapa: entrada.tipoMapa,
             larguraTile: tile.width,
             alturaTile: tile.height,
           }),
@@ -121,12 +150,17 @@ export class GeminiProvider implements AIProvider {
     if (entrada.regioes.length === 0) return [];
     const model = this.config.getModels().traduzir?.trim() || 'gemini-helium';
     const body = {
-      itens: entrada.regioes.map((r) => ({ id: r.id, texto: r.textoOriginal })),
+      itens: entrada.regioes.map((r) => ({
+        id: r.id,
+        texto: r.textoOriginal,
+        ...(r.categoria ? { categoria: r.categoria } : {}),
+      })),
       glossario: entrada.glossario.map((g) => ({
         original: g.original,
         traducao: g.traducao,
         manterOriginal: g.manterOriginal,
       })),
+      tipoMapa: entrada.tipoMapa,
       modelo: model,
     };
 
@@ -163,18 +197,22 @@ export class GeminiProvider implements AIProvider {
 
   async ampliar(entrada: UpscaleInput): Promise<Blob> {
     const model =
-      this.config.getModels().ampliar?.trim() || 'gemini-3.1-flash-lite-image';
-    entrada.onProgress?.(15, 'Preparando mapa para melhoria opcional...');
-    const encoded = await blobToScaledBase64(entrada.imagem, 1600, 'image/jpeg');
+      this.config.getModels().ampliar?.trim() || 'gemini-nano-banana-3';
+    const imageSize = entrada.imageSize ?? this.config.getImageSize?.() ?? '2K';
+    entrada.onProgress?.(15, 'Preparando mapa em alta para melhoria...');
+    const maxInputSide = imageSize === '4K' ? 2400 : 2048;
+    const encoded = await blobToScaledBase64(entrada.imagem, maxInputSide, 'image/jpeg');
     const body = {
       imagemBase64: encoded.base64,
       mimeType: encoded.mimeType,
       largura: entrada.largura,
       altura: entrada.altura,
+      tipoMapa: entrada.tipoMapa,
+      imageSize,
       modelo: model,
     };
 
-    entrada.onProgress?.(40, 'Enviando mapa ao Gemini para melhoria...');
+    entrada.onProgress?.(40, `Enviando mapa ao Gemini (${model} · ${imageSize})...`);
 
     if (isDesktop && window.desktopApi) {
       const res = await window.desktopApi.gemini.melhorar(body);
@@ -206,19 +244,23 @@ export class GeminiProvider implements AIProvider {
 
   async colorir(entrada: ColorizeInput): Promise<Blob> {
     const model =
-      this.config.getModels().colorir?.trim() || 'gemini-3.1-flash-lite-image';
+      this.config.getModels().colorir?.trim() || 'gemini-nano-banana-3';
+    const imageSize = entrada.imageSize ?? this.config.getImageSize?.() ?? '2K';
     entrada.onProgress?.(15, 'Preparando mapa sem camada de texto...');
-    const encoded = await blobToScaledBase64(entrada.imagem, 1600, 'image/jpeg');
+    const maxInputSide = imageSize === '4K' ? 2400 : 2048;
+    const encoded = await blobToScaledBase64(entrada.imagem, maxInputSide, 'image/jpeg');
     const body = {
       imagemBase64: encoded.base64,
       mimeType: encoded.mimeType,
       estilo: entrada.instrucoesEstilo || 'pergaminho',
+      tipoMapa: entrada.tipoMapa,
+      imageSize,
       largura: entrada.largura,
       altura: entrada.altura,
       modelo: model,
     };
 
-    entrada.onProgress?.(40, 'Gerando mapa colorido com Gemini...');
+    entrada.onProgress?.(40, `Gerando mapa colorido (${model} · ${imageSize})...`);
 
     if (isDesktop && window.desktopApi) {
       const res = await window.desktopApi.gemini.colorir(body);
