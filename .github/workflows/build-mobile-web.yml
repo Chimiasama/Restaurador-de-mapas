@@ -63,7 +63,7 @@ jobs:
           name: Restaurador-de-Mapas-Web-Celular
           path: dist/
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 3
 
       - name: Criar Release em rascunho com o pacote Web/Celular
         id: upload_release
