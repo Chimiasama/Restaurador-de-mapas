@@ -1,6 +1,10 @@
 name: Testagem e Verificação (App)
 
 on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
     inputs:
       check_electron_syntax:
@@ -33,31 +37,51 @@ jobs:
           node-version: "22"
 
       - name: Instalar dependências
-        run: npm install --no-audit --no-fund
+        id: dependencies
+        run: |
+          set -o pipefail
+          npm install --no-audit --no-fund 2>&1 | tee "$RUNNER_TEMP/dependencies.log"
 
       - name: Checar tipos TypeScript (tsc --noEmit)
-        run: npm run lint
+        id: lint
+        run: |
+          set -o pipefail
+          npm run lint 2>&1 | tee "$RUNNER_TEMP/lint.log"
 
       - name: Executar testes automatizados do núcleo
-        run: npm run test:core
+        id: core_tests
+        run: |
+          set -o pipefail
+          npm run test:core 2>&1 | tee "$RUNNER_TEMP/core-tests.log"
 
       - name: Validar build Web padrão
-        run: npm run build
+        id: web_build
+        run: |
+          set -o pipefail
+          npm run build 2>&1 | tee "$RUNNER_TEMP/web-build.log"
 
       - name: Validar build relativo (Electron / Mobile)
+        id: relative_build
         env:
           ELECTRON_BUILD: "true"
-        run: npx vite build
+        run: |
+          set -o pipefail
+          npx vite build 2>&1 | tee "$RUNNER_TEMP/relative-build.log"
 
       - name: Checar sintaxe dos arquivos Electron
-        if: ${{ inputs.check_electron_syntax == true }}
+        id: electron_syntax
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.check_electron_syntax == true }}
         run: |
+          set -o pipefail
+          {
           node --check electron/main.cjs
           node --check electron/preload.cjs
           echo "✓ Electron main.cjs e preload.cjs OK"
+          } 2>&1 | tee "$RUNNER_TEMP/electron-syntax.log"
 
       - name: Verificar higiene de chaves e segredos
-        if: ${{ inputs.check_secrets_hygiene == true }}
+        id: secrets_hygiene
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.check_secrets_hygiene == true }}
         run: |
           set -euo pipefail
           # Bloqueia apenas padrões reais de chaves Google (AIza seguido de >= 30 chars alfanuméricos/_/-)
@@ -74,14 +98,22 @@ jobs:
           echo "✓ Nenhuma chave API ou arquivo .env sensível detectado no repositório."
 
       - name: Resumo da verificação
+        if: always()
+        env:
+          DEPENDENCIES_OUTCOME: ${{ steps.dependencies.outcome }}
+          LINT_OUTCOME: ${{ steps.lint.outcome }}
+          CORE_TESTS_OUTCOME: ${{ steps.core_tests.outcome }}
+          WEB_BUILD_OUTCOME: ${{ steps.web_build.outcome }}
+          RELATIVE_BUILD_OUTCOME: ${{ steps.relative_build.outcome }}
+          ELECTRON_OUTCOME: ${{ steps.electron_syntax.outcome }}
+          SECRETS_OUTCOME: ${{ steps.secrets_hygiene.outcome }}
         run: |
-          {
-            echo "## Verificação do App concluída com sucesso"
-            echo ""
-            echo "- TypeScript (\`npm run lint\`): OK"
-            echo "- Testes de núcleo (\`npm run test:core\`): OK"
-            echo "- Build Web padrão (\`npm run build\`): OK"
-            echo "- Build relativo Electron/Mobile: OK"
-            echo "- Sintaxe Electron: ${{ inputs.check_electron_syntax && 'OK' || 'Pulado' }}"
-            echo "- Higiene de segredos: ${{ inputs.check_secrets_hygiene && 'OK' || 'Pulado' }}"
-          } >> "$GITHUB_STEP_SUMMARY"
+          python3 .github/scripts/summarize-workflow-failures.py "Verificação do App" \
+            --task "Instalar dependências" "$DEPENDENCIES_OUTCOME" "$RUNNER_TEMP/dependencies.log" \
+            --task "TypeScript" "$LINT_OUTCOME" "$RUNNER_TEMP/lint.log" \
+            --task "Testes de núcleo" "$CORE_TESTS_OUTCOME" "$RUNNER_TEMP/core-tests.log" \
+            --task "Build web padrão" "$WEB_BUILD_OUTCOME" "$RUNNER_TEMP/web-build.log" \
+            --task "Build Electron/Mobile" "$RELATIVE_BUILD_OUTCOME" "$RUNNER_TEMP/relative-build.log" \
+            --task "Sintaxe Electron" "$ELECTRON_OUTCOME" "$RUNNER_TEMP/electron-syntax.log" \
+            --task "Higiene de chaves e segredos" "$SECRETS_OUTCOME" "" \
+            >> "$GITHUB_STEP_SUMMARY"

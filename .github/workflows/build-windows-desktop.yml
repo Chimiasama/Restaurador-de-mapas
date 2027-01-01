@@ -65,7 +65,7 @@ jobs:
             release/*.exe
             release/*.blockmap
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 3
 
       - name: Criar Release em rascunho com o instalador (.exe)
         id: upload_release
